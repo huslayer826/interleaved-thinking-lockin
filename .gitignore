@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Raw logs, artifacts, checkpoints, and large data
+logs/
+*.log
+results/raw/
+outputs/
+checkpoints/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.gguf
+*.h5
+*.parquet
+*.jsonl
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Credentials (NEVER commit)
+.env
+.env.*
+*adc.json
+*auth.json
+*credentials*.json
+*.pem
+*.key
