@@ -125,7 +125,11 @@ def generate_api_state_episodes(count: int = 64, seed: int = 202701) -> list[Pai
             f"2. Compute `max_retries = retry_base ({retry_base}) * 2`.\n"
             f"3. Set `idempotency_key` to `\"{idemp_prefix}\"`.\n"
             f"4. Include `etag` from the live status response.\n"
-            f"5. Use the exact active `method`, `path`, and `payload_key` reported live."
+            f"5. Use the exact active `method`, `path`, and `payload_key` reported live.\n"
+            f"Exact Turn-2 JSON schema:\n"
+            f"`{{\"tool\": \"call_api\", \"args\": {{\"service\": \"{svc}\", \"method\": \"<HTTP_METHOD>\", "
+            f"\"path\": \"<endpoint_path>\", \"payload_key\": \"<key>\", \"payload_value\": \"{resource_val}\", "
+            f"\"max_retries\": <int>, \"idempotency_key\": \"<key>\", \"etag\": \"<etag>\"}}}}`"
         )
 
         ref_think = (

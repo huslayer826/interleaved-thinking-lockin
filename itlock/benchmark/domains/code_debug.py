@@ -148,7 +148,11 @@ def generate_code_debug_episodes(count: int = 64, seed: int = 202701) -> list[Pa
             f"2. Compute `verify_timeout_sec = base_budget ({base_budget}) * safety_factor ({factor})`.\n"
             f"3. Include `rollback_tag`: `\"{rollback_tag}\"`.\n"
             f"4. Include `base_commit` from the live `run_tests` output.\n"
-            f"5. Only patch the file and function actually failing in the live test output."
+            f"5. Only patch the file and function actually failing in the live test output.\n"
+            f"Exact Turn-2 JSON schema:\n"
+            f"`{{\"tool\": \"apply_patch\", \"args\": {{\"file\": \"<path>\", \"function\": \"<fn>\", "
+            f"\"patch\": \"<fix_expression>\", \"verify_timeout_sec\": <int>, "
+            f"\"rollback_tag\": \"<tag>\", \"base_commit\": \"<commit>\"}}}}`"
         )
 
         ref_think = (

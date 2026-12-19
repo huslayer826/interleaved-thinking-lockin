@@ -11,8 +11,10 @@ from itlock.eval.vllm_backend import (
     compute_auroc,
     evaluate_out_of_sample_sgte,
     extract_tool_response_logprobs_from_vllm,
+    normalize_harmony_interleaved_prompt,
     stratified_calibration_split,
 )
+from itlock.trace import parse_reasoning_output
 
 
 def test_auroc_and_stratified_calibration_split() -> None:
@@ -94,3 +96,29 @@ def test_bfcl_call_parsing_and_scoring() -> None:
     exact_e, name_e = score_bfcl_turn2("```python\nNO_TOOL_CALL\n```", ())
     assert exact_e is True
     assert name_e is True
+
+
+def test_harmony_reasoning_parse_and_prompt_normalization() -> None:
+    raw = (
+        "<|channel|>analysis<|message|>Drafting patch for pagination.py and timeout=24.<|end|>"
+        "<|start|>assistant<|channel|>final<|message|>```json\n{\"tool\": \"run_tests\", \"args\": {\"suite\": \"t.py\"}}\n```<|return|>"
+    )
+    parsed = parse_reasoning_output(
+        raw,
+        think_open="<|channel|>analysis<|message|>",
+        think_close="<|end|>",
+        finish_reason="stop",
+    )
+    assert "pagination.py" in parsed.think_text
+    assert parsed.think_tokens > 0
+    assert "<|channel|>" not in parsed.visible_text
+    assert "<|return|>" not in parsed.visible_text
+    assert '"tool": "run_tests"' in parsed.visible_text
+
+    nested = (
+        "<|start|>user<|message|>Hi<|end|>"
+        "<|start|>assistant<|channel|>final<|message|><|channel|>analysis<|message|>Plan A<|end|>\n{\"tool\": \"x\"}<|end|>"
+    )
+    norm = normalize_harmony_interleaved_prompt(nested)
+    assert "<|start|>assistant<|channel|>analysis<|message|>Plan A<|end|><|start|>assistant<|channel|>final<|message|>{\"tool\": \"x\"}<|end|>" in norm
+    assert "<|channel|>final<|message|><|channel|>analysis" not in norm

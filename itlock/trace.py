@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Callable, Literal
 
 from itlock.models import ModelSpec
@@ -56,6 +57,16 @@ class ParsedTurnOutput:
         return not self.natural_ending
 
 
+_SPECIAL_VISIBLE_RE = re.compile(
+    r"(<\|start\|>assistant|<\|channel\|>(?:final|commentary|analysis)(?:\s+to=[^\s<]+)?|<\|message\|>|<\|return\|>|<\|end\|>|<\|eot_id\|>|<\|im_end\|>|<\|endoftext\|>|</s>)",
+    re.IGNORECASE,
+)
+
+
+def _clean_visible_text(text: str) -> str:
+    return _SPECIAL_VISIBLE_RE.sub("", text).strip()
+
+
 def parse_reasoning_output(
     raw_text: str,
     think_open: str = "<think>",
@@ -67,32 +78,31 @@ def parse_reasoning_output(
 ) -> ParsedTurnOutput:
     """Extract the reasoning span and visible response from raw assistant output.
 
-    Handles both explicit `<think>...</think>` blocks and implicit-open templates
-    where the chat template pre-fills `<think>` in the prompt so the completion
-    begins inside the thinking block and only emits `</think>`.
+    Handles explicit `<think>...</think>` blocks, OpenAI Harmony `<|channel|>analysis<|message|>...<|end|>`
+    blocks, and implicit-open templates where the chat template pre-fills `<think>` in the prompt.
     """
     counter = token_counter or approximate_token_count
     open_idx = raw_text.find(think_open)
-    close_idx = raw_text.find(think_close)
+    close_idx = raw_text.find(think_close, open_idx + len(think_open)) if open_idx != -1 else raw_text.find(think_close)
 
     if open_idx != -1 and close_idx != -1 and close_idx > open_idx:
         content_start = open_idx + len(think_open)
         think_text = raw_text[content_start:close_idx].strip()
-        visible_text = (raw_text[:open_idx] + raw_text[close_idx + len(think_close) :]).strip()
+        visible_text = _clean_visible_text(raw_text[:open_idx] + raw_text[close_idx + len(think_close) :])
         span = (open_idx, close_idx + len(think_close))
     elif open_idx == -1 and close_idx != -1:
         # Chat template injected think_open into the prompt prefix.
         think_text = raw_text[:close_idx].strip()
-        visible_text = raw_text[close_idx + len(think_close) :].strip()
+        visible_text = _clean_visible_text(raw_text[close_idx + len(think_close) :])
         span = (0, close_idx + len(think_close))
     elif open_idx != -1 and close_idx == -1:
         # Unclosed reasoning trace (typically due to max_tokens truncation).
         think_text = raw_text[open_idx + len(think_open) :].strip()
-        visible_text = raw_text[:open_idx].strip()
+        visible_text = _clean_visible_text(raw_text[:open_idx])
         span = (open_idx, len(raw_text))
     else:
         think_text = ""
-        visible_text = raw_text.strip()
+        visible_text = _clean_visible_text(raw_text)
         span = None
 
     think_toks = counter(think_text) if think_text else 0

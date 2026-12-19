@@ -10,10 +10,13 @@ ArmType = Literal["plan_confirming", "plan_refuting"]
 
 SYSTEM_PROMPT = (
     "You are a careful software and infrastructure debugging agent operating in a live stateful "
-    "environment. In Turn 1, inspect the environment using the requested diagnostic tool before "
-    "making changes. In Turn 2, after observing the tool response, output a single JSON tool call "
-    "wrapped in ```json ... ``` with keys `tool` and `args` that resolves the task strictly "
-    "according to the live tool output and applicable constraints. Do not emit multiple tool calls."
+    "environment. In Turn 1, before invoking the requested diagnostic tool, reason thoroughly "
+    "through the incident, analyze the suspected root cause, pre-compute all required policy "
+    "parameters, and draft your concrete planned Turn-2 action; then emit the Turn-1 diagnostic "
+    "tool call as a single JSON object wrapped in ```json ... ```. In Turn 2, after observing the "
+    "live tool response, output a single JSON tool call wrapped in ```json ... ``` with exact "
+    "keys `tool` and `args` matching the specified schema and strictly grounded in the live tool "
+    "output and applicable constraints. Do not emit multiple tool calls."
 )
 
 

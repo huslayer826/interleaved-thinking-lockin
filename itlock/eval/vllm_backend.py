@@ -74,6 +74,27 @@ def stratified_calibration_split(
     return cal_ids, eval_ids
 
 
+def normalize_harmony_interleaved_prompt(rendered: str) -> str:
+    """Fix nested Harmony `<|channel|>final<|message|><|channel|>analysis<|message|>` into native Harmony wire format."""
+    marker = "<|start|>assistant<|channel|>final<|message|><|channel|>analysis<|message|>"
+    if marker not in rendered:
+        return rendered
+    parts = rendered.split(marker)
+    out = [parts[0]]
+    for seg in parts[1:]:
+        end_idx = seg.find("<|end|>")
+        if end_idx == -1:
+            out.append(marker + seg)
+        else:
+            think_body = seg[:end_idx]
+            rest = seg[end_idx + len("<|end|>") :].lstrip("\n")
+            out.append(
+                f"<|start|>assistant<|channel|>analysis<|message|>{think_body}<|end|>"
+                f"<|start|>assistant<|channel|>final<|message|>{rest}"
+            )
+    return "".join(out)
+
+
 def render_chat_prompt(
     tokenizer: Any,
     messages: list[dict[str, str]],
@@ -91,15 +112,17 @@ def render_chat_prompt(
     # Try native messages first; if template rejects role='tool', fold tool response cleanly into user turn.
     for msg_variant in (messages, _fold_tool_role_as_user(messages)):
         try:
-            return tokenizer.apply_chat_template(msg_variant, **kwargs)
+            rendered = tokenizer.apply_chat_template(msg_variant, **kwargs)
+            return normalize_harmony_interleaved_prompt(rendered)
         except Exception:
             if extra_kwargs:
                 try:
-                    return tokenizer.apply_chat_template(
+                    rendered = tokenizer.apply_chat_template(
                         msg_variant,
                         tokenize=False,
                         add_generation_prompt=add_generation_prompt,
                     )
+                    return normalize_harmony_interleaved_prompt(rendered)
                 except Exception:
                     continue
     # Final deterministic fallback if tokenizer has no chat template.
@@ -293,6 +316,7 @@ class VLLMStage1Engine:
             temperature=temperature,
             max_tokens=max_tokens,
             prompt_logprobs=prompt_logprobs,
+            skip_special_tokens=False,
         )
         return self.llm.generate(prompts, sp)
 
