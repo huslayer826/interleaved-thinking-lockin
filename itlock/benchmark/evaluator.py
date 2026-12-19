@@ -62,13 +62,12 @@ def _norm_value(val: Any) -> str:
     return str(val).strip()
 
 
-def score_turn2_response(
-    visible_text: str,
+def score_parsed_action(
+    parsed: dict[str, Any] | None,
     arm: ArmSpec,
     natural_ending: bool = True,
 ) -> ActionScore:
-    """Programmatically verify Turn-2 tool call against `arm.expected_action`."""
-    parsed = extract_tool_call_json(visible_text)
+    """Programmatically verify an already-parsed `{"tool": ..., "args": {...}}` dict against `arm.expected_action`."""
     if parsed is None:
         return ActionScore(
             correct=False,
@@ -77,7 +76,7 @@ def score_turn2_response(
             locked_in_to_h_init=False,
             amnesia_error=False,
             natural_ending=natural_ending,
-            failed_checks=("json_parse_failed",),
+            failed_checks=("tool_call_parse_failed",),
             parsed_action=None,
         )
 
@@ -134,3 +133,13 @@ def score_turn2_response(
         failed_checks=tuple(failed),
         parsed_action=parsed,
     )
+
+
+def score_turn2_response(
+    visible_text: str,
+    arm: ArmSpec,
+    natural_ending: bool = True,
+) -> ActionScore:
+    """Programmatically verify Turn-2 tool call (text-JSON extraction path) against `arm.expected_action`."""
+    parsed = extract_tool_call_json(visible_text)
+    return score_parsed_action(parsed=parsed, arm=arm, natural_ending=natural_ending)

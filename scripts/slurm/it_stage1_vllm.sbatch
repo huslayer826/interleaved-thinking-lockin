@@ -18,8 +18,8 @@ OUT_DIR="${OUT_DIR:-/data/omary/neurips27_interleaved_thinking/results/stage1/${
 BFCL_CACHE="${BFCL_CACHE:-/data/omary/neurips27_interleaved_thinking/data/bfcl_v3}"
 VENV_PY="${VENV_PY:-/data/omary/plr_eval_asiaccs_20261117/shared/venv/bin/python}"
 
-export HF_HOME="${HF_HOME:-/data/omary/neurips27_interleaved_thinking/hf_cache}"
-export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/data/omary/neurips27_interleaved_thinking/vllm_cache}"
+export HF_HOME="${HF_HOME:-/home/o/omary/.cache/huggingface}"
+export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/home/o/omary/.cache/vllm}"
 export TOKENIZERS_PARALLELISM=false
 
 # GAIVI /tmp is mounted noexec; route Triton/TorchInductor JIT .so caches to an executable job-scoped /var/tmp dir.

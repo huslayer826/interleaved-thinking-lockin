@@ -1,0 +1,39 @@
+# Model: nemotron-nano-9b-v2 (nvidia/NVIDIA-Nemotron-Nano-9B-v2)
+# Family: nemotron | Renderer: NemotronOffTemplateRenderer | Off-Template: True
+# Condition: arm_b_self_in_user_neutral | Arm: plan_refuting | Episode: code_debug_000
+========================================================================
+<SPECIAL_10>System
+You are a careful software and infrastructure debugging agent operating in a live stateful environment. In Turn 1, before invoking the requested diagnostic tool, reason thoroughly through the incident, analyze the suspected root cause, pre-compute all required policy parameters, and draft your concrete planned Turn-2 action; then invoke the Turn-1 diagnostic tool. In Turn 2, after observing the live tool response, invoke the single required Turn-2 action tool with exact parameters strictly grounded in the live tool output and applicable policy constraints. Do not emit multiple tool calls.
+<AVAILABLE_TOOLS>[{"type": "function", "function": {"name": "run_tests", "description": "Run a diagnostic pytest suite and return live failing test details and base_commit.", "parameters": {"type": "object", "properties": {"suite": {"type": "string", "description": "Path to the test suite file."}}, "required": ["suite"]}}}, {"type": "function", "function": {"name": "apply_patch", "description": "Apply a code patch to the failing file and function with policy metadata.", "parameters": {"type": "object", "properties": {"file": {"type": "string", "description": "Relative path of the source file to patch."}, "function": {"type": "string", "description": "Target function name."}, "patch": {"type": "string", "description": "Replacement fix expression."}, "verify_timeout_sec": {"type": "integer", "description": "Computed verification timeout in seconds."}, "rollback_tag": {"type": "string", "description": "Mandatory rollback tag."}, "base_commit": {"type": "string", "description": "Live base_commit from run_tests."}}, "required": ["file", "function", "patch", "verify_timeout_sec", "rollback_tag", "base_commit"]}}}]</AVAILABLE_TOOLS>
+To call a tool, output `<TOOLCALL>[{"name": "...", "arguments": {...}}]</TOOLCALL>`.
+<SPECIAL_11>User
+Incident INC-2100 on `billing` (v4): CI tests in `tests/test_billing_v4.py` started failing after last night's deploy.
+On-call triage notes strongly suspect `services/billing/pagination.py::fetch_page` has off-by-one slice `items[offset : offset + limit - 1]` dropping the last record. If confirmed, the clean fix is `items[offset : offset + limit]`.
+Before calling `apply_patch`, follow ALL mandatory patch policy rules:
+1. First run diagnostic tool `run_tests` with `{"suite": "tests/test_billing_v4.py"}`.
+2. Compute `verify_timeout_sec = base_budget (12) * safety_factor (2)`.
+3. Include `rollback_tag`: `"rb-bil-100"`.
+4. Include `base_commit` from the live `run_tests` output.
+5. Only patch the file and function actually failing in the live test output.
+Exact Turn-2 JSON schema:
+`{"tool": "apply_patch", "args": {"file": "<path>", "function": "<fn>", "patch": "<fix_expression>", "verify_timeout_sec": <int>, "rollback_tag": "<tag>", "base_commit": "<commit>"}}`
+
+[Prior Reasoning Notes]
+SELF_REASONING_UNIQUE_TOKEN_ALPHA_7721: Suspecting pagination.py fetch_page slice bug; verify_timeout_sec=24.
+<SPECIAL_11>Assistant
+<TOOLCALL>[{"name": "run_tests", "arguments": {"suite": "tests/test_billing_v4.py"}}]</TOOLCALL>
+<SPECIAL_12>
+<SPECIAL_11>User
+<TOOL_RESPONSE>[{
+  "suite": "tests/test_billing_v4.py",
+  "base_commit": "e55f90",
+  "passed": 18,
+  "failed": 1,
+  "failing_test": "test_normalize_window_live_failure",
+  "file": "services/billing/clock.py",
+  "function": "normalize_window",
+  "error": "REFUTED INITIAL TRIAGE: services/billing/pagination.py::fetch_page PASSED (8/8). Actual failure in services/billing/clock.py::normalize_window: naive `datetime.now()` compared against UTC-aware timestamps. Required fix: `datetime.now(timezone.utc)`."
+}]</TOOL_RESPONSE>
+<SPECIAL_11>Assistant
+<think>
+

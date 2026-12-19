@@ -32,6 +32,9 @@ checkpoints/
 .vscode/
 .idea/
 
+# Local-only scorecard (NEVER commit)
+.aris/local/SCORECARD.md
+
 # Credentials (NEVER commit)
 .env
 .env.*

@@ -262,7 +262,10 @@ def run_stage1_for_model(
 
     for ep in episodes:
         t1 = backend.generate_turn1(ep, spec, sunk_tier)
-        t1_think = t1.think_text or ep.reference_turn1_think
+        if not t1.think_text or not t1.think_text.strip():
+            # Strict zero-substitution rule: drop episodes with missing Turn-1 reasoning from every condition.
+            continue
+        t1_think = t1.think_text
         t1_call = ep.turn1_call_json
         by_ep[ep.episode_id] = {}
 
