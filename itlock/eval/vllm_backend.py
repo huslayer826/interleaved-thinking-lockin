@@ -273,7 +273,7 @@ class VLLMStage1Engine:
     def __init__(
         self,
         model_key_or_hf_id: str,
-        gpu_memory_utilization: float = 0.88,
+        gpu_memory_utilization: float = 0.78,
         max_model_len: int = 8192,
         dtype: str = "auto",
     ) -> None:
@@ -318,6 +318,12 @@ class VLLMStage1Engine:
             prompt_logprobs=prompt_logprobs,
             skip_special_tokens=False,
         )
+        # Chunk prompt_logprobs calls to prevent large float32 vocab log_softmax VRAM spikes.
+        if prompt_logprobs is not None and len(prompts) > 16:
+            all_outs: list[Any] = []
+            for start in range(0, len(prompts), 16):
+                all_outs.extend(self.llm.generate(prompts[start : start + 16], sp))
+            return all_outs
         return self.llm.generate(prompts, sp)
 
     def run_controlled_suite(

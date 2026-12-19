@@ -58,7 +58,7 @@ class ParsedTurnOutput:
 
 
 _SPECIAL_VISIBLE_RE = re.compile(
-    r"(<\|start\|>assistant|<\|channel\|>(?:final|commentary|analysis)(?:\s+to=[^\s<]+)?|<\|message\|>|<\|return\|>|<\|end\|>|<\|eot_id\|>|<\|im_end\|>|<\|endoftext\|>|</s>)",
+    r"(<\|start\|>assistant|<\|channel\|>(?:final|commentary|analysis)(?:\s+to=[^\s<]+)?|<\|constrain\|>(?:json|python|code)?|<\|message\|>|<\|return\|>|<\|end\|>|<\|eot_id\|>|<\|im_end\|>|<\|endoftext\|>|</s>)",
     re.IGNORECASE,
 )
 
