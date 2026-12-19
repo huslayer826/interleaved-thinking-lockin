@@ -18,10 +18,17 @@ OUT_DIR="${OUT_DIR:-/data/omary/neurips27_interleaved_thinking/results/stage1/${
 BFCL_CACHE="${BFCL_CACHE:-/data/omary/neurips27_interleaved_thinking/data/bfcl_v3}"
 VENV_PY="${VENV_PY:-/data/omary/plr_eval_asiaccs_20261117/shared/venv/bin/python}"
 
-export HF_HOME="/data/omary/neurips27_interleaved_thinking/hf_cache"
-export TRANSFORMERS_CACHE="${HF_HOME}/hub"
-export VLLM_CACHE_ROOT="/data/omary/neurips27_interleaved_thinking/vllm_cache"
+export HF_HOME="${HF_HOME:-/data/omary/neurips27_interleaved_thinking/hf_cache}"
+export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/data/omary/neurips27_interleaved_thinking/vllm_cache}"
 export TOKENIZERS_PARALLELISM=false
+
+# GAIVI /tmp is mounted noexec; route Triton/TorchInductor JIT .so caches to an executable job-scoped /var/tmp dir.
+JOB_EXEC_TMP="/var/tmp/it_exec_${SLURM_JOB_ID:-$$}"
+export TMPDIR="${JOB_EXEC_TMP}/tmp"
+export TRITON_CACHE_DIR="${JOB_EXEC_TMP}/triton"
+export TORCHINDUCTOR_CACHE_DIR="${JOB_EXEC_TMP}/inductor"
+mkdir -p "${TMPDIR}" "${TRITON_CACHE_DIR}" "${TORCHINDUCTOR_CACHE_DIR}"
+trap 'rm -rf "${JOB_EXEC_TMP}"' EXIT
 
 mkdir -p /data/omary/neurips27_interleaved_thinking/logs "${OUT_DIR}" "${BFCL_CACHE}" "${HF_HOME}" "${VLLM_CACHE_ROOT}"
 

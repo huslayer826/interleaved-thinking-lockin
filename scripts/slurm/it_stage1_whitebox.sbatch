@@ -18,9 +18,15 @@ OUT_DIR="${OUT_DIR:-/data/omary/neurips27_interleaved_thinking/results/stage1_wh
 TURN1_JSONL="${TURN1_JSONL:-/data/omary/neurips27_interleaved_thinking/results/stage1/${MODEL_KEY}/${MODEL_KEY}_medium_turn1.jsonl}"
 VENV_PY="${VENV_PY:-/data/omary/plr_eval_asiaccs_20261117/shared/venv/bin/python}"
 
-export HF_HOME="/data/omary/neurips27_interleaved_thinking/hf_cache"
-export TRANSFORMERS_CACHE="${HF_HOME}/hub"
+export HF_HOME="${HF_HOME:-/data/omary/neurips27_interleaved_thinking/hf_cache}"
 export TOKENIZERS_PARALLELISM=false
+
+JOB_EXEC_TMP="/var/tmp/it_exec_${SLURM_JOB_ID:-$$}"
+export TMPDIR="${JOB_EXEC_TMP}/tmp"
+export TRITON_CACHE_DIR="${JOB_EXEC_TMP}/triton"
+export TORCHINDUCTOR_CACHE_DIR="${JOB_EXEC_TMP}/inductor"
+mkdir -p "${TMPDIR}" "${TRITON_CACHE_DIR}" "${TORCHINDUCTOR_CACHE_DIR}"
+trap 'rm -rf "${JOB_EXEC_TMP}"' EXIT
 
 mkdir -p /data/omary/neurips27_interleaved_thinking/logs "${OUT_DIR}" "${HF_HOME}"
 
