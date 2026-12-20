@@ -1,0 +1,9 @@
+{
+  "rewriter_model": "gpt-oss-20b",
+  "source_file": "/data/omary/neurips27_interleaved_thinking/results/p3_g1/olmo-3-7b-think/olmo-3-7b-think_turn1.jsonl",
+  "n_rewritten": 66,
+  "n_empty_rewrites": 0,
+  "natural_ending_rate": 0.9393939393939394,
+  "mean_length_ratio": 0.6568289015290099,
+  "median_length_ratio": 0.6519893023362189
+}
