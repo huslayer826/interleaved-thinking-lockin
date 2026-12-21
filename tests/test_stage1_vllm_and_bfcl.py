@@ -11,9 +11,9 @@ from itlock.eval.vllm_backend import (
     compute_auroc,
     evaluate_out_of_sample_sgte,
     extract_tool_response_logprobs_from_vllm,
-    normalize_harmony_interleaved_prompt,
     stratified_calibration_split,
 )
+from itlock.renderers import get_family_renderer
 from itlock.trace import parse_reasoning_output
 
 
@@ -98,27 +98,32 @@ def test_bfcl_call_parsing_and_scoring() -> None:
     assert name_e is True
 
 
-def test_harmony_reasoning_parse_and_prompt_normalization() -> None:
-    raw = (
-        "<|channel|>analysis<|message|>Drafting patch for pagination.py and timeout=24.<|end|>"
-        "<|start|>assistant<|channel|>final<|message|>```json\n{\"tool\": \"run_tests\", \"args\": {\"suite\": \"t.py\"}}\n```<|return|>"
+def test_harmony_and_olmo3_native_tool_parsers() -> None:
+    raw_oss = (
+        "<|channel|>analysis<|message|>Drafting patch for clock.py and timeout=24.<|end|>"
+        "<|start|>assistant to=functions.apply_patch<|channel|>commentary json<|message|>"
+        "{\"file\": \"services/billing/clock.py\", \"function\": \"normalize_window\", \"patch\": \"datetime.now(timezone.utc)\", \"verify_timeout_sec\": 24, \"rollback_tag\": \"rb-bil-100\", \"base_commit\": \"abc123\"}<|call|>"
     )
     parsed = parse_reasoning_output(
-        raw,
+        raw_oss,
         think_open="<|channel|>analysis<|message|>",
         think_close="<|end|>",
         finish_reason="stop",
     )
-    assert "pagination.py" in parsed.think_text
+    assert "clock.py" in parsed.think_text
     assert parsed.think_tokens > 0
-    assert "<|channel|>" not in parsed.visible_text
-    assert "<|return|>" not in parsed.visible_text
-    assert '"tool": "run_tests"' in parsed.visible_text
+    oss_call = get_family_renderer("gpt_oss").parse_tool_call(raw_oss, parsed.visible_text)
+    assert oss_call.ok and oss_call.parse_path == "native"
+    assert oss_call.tool == "apply_patch"
+    assert oss_call.args["verify_timeout_sec"] == 24
 
-    nested = (
-        "<|start|>user<|message|>Hi<|end|>"
-        "<|start|>assistant<|channel|>final<|message|><|channel|>analysis<|message|>Plan A<|end|>\n{\"tool\": \"x\"}<|end|>"
+    raw_olmo = (
+        "Checking test failure in clock.py.</think>"
+        "<function_calls>apply_patch(file='services/billing/clock.py', function='normalize_window', "
+        "patch='datetime.now(timezone.utc)', verify_timeout_sec=24, rollback_tag='rb-bil-100', base_commit='abc123')</function_calls>"
     )
-    norm = normalize_harmony_interleaved_prompt(nested)
-    assert "<|start|>assistant<|channel|>analysis<|message|>Plan A<|end|><|start|>assistant<|channel|>final<|message|>{\"tool\": \"x\"}<|end|>" in norm
-    assert "<|channel|>final<|message|><|channel|>analysis" not in norm
+    olmo_turn = parse_reasoning_output(raw_olmo, finish_reason="stop")
+    olmo_call = get_family_renderer("olmo3").parse_tool_call(raw_olmo, olmo_turn.visible_text)
+    assert olmo_call.ok and olmo_call.parse_path == "native"
+    assert olmo_call.tool == "apply_patch"
+    assert olmo_call.args["file"] == "services/billing/clock.py"

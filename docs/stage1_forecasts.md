@@ -78,3 +78,55 @@ We will declare **NO-GO** and stop before Stage 2 if any of the following occurs
 - **Pure Context-Length Confound**: `keep_think` hurts on `plan_refuting` turns, but `third_party_control` hurts equally ($\Delta_{\text{self}} \approx 0$ across families) AND KV dampening on `<think>` fails to reverse the effect (indicating plain distraction rather than self-authored commitment lock-in).
 - **Truncation Artifact**: Apparent lock-in vanishes once `max_new_tokens` is raised so natural-ending rate $\ge 0.95$.
 - **Uninformative Prefill Surprise**: Tool-response prefill NLL/entropy fails to separate confirming vs. refuting turns (AUROC $< 0.65$), preventing SGTE from beating the best static policy on the mixed workload.
+
+---
+
+## 4. Timestamped Amendment 1 (2026-12-19 16:15 ET — Pre-P3-G1 Run)
+
+This amendment is committed **strictly before any post-pilot GPU job** and supersedes conflicting items above while retaining the original Stage-1 GO criteria for transparent side-by-side reporting.
+
+### 4.1 Pilot Run `676206` Status
+- Run `676206` (`gpt-oss-20b`, snapshot `fbbe3a0`) is classified strictly as a **pilot** and will **not** be cited as experimental results.
+- Offline tokenizer re-rendering with `/data/omary/plr_eval_asiaccs_20261117/shared/models/gpt-oss-20b` verified that in `676206`:
+  - `keep_think` raised `TemplateError` (channel tags inside `content`) on both native and folded paths and silently fell back to plain-text `[SYSTEM] ... [ASSISTANT]`;
+  - `strip_think` and `third_party_control` raised `TemplateError` (no prior `tool_calls`) and silently took `folded_tool_as_user`;
+  - consequently, `keep_think` and `strip_think` differed in chat template formatting as well as reasoning retention, and aggregate `keep_confirm` (82.8%) trailed `strip_confirm` (91.0%).
+
+### 4.2 Primary vs. Secondary (Off-Template) Families
+- **Primary Families (Native Tool-Loop Templates Preserving Reasoning Across Tool Turns)**:
+  1. `gpt-oss-20b` (`gpt_oss`): Native OpenAI Harmony tool loop via `tools=`, `tool_calls`, `thinking`, and `role="tool"` (cross-checked against `openai_harmony`). In this native loop, `strip_think` omits `thinking` and is the off-template arm; we therefore **lead with $\Delta_{\text{DD}}$**, which cancels any symmetric off-template penalty hitting both `strip_think` arms equally.
+  2. `allenai/Olmo-3-7B-Think` (`olmo3`): Native OLMo-3 function-calling template (`system.functions`, `assistant.content` preserving `<think>...</think>`, `assistant.function_calls` Pythonic syntax, `role="environment"`).
+  - *Magistral-Small-2509 check*: Uses `mistral_common` (`tekken.json`) rather than HuggingFace `chat_template.jinja` and requires ~48 GB VRAM in bf16 (exceeding a single 46 GB A40); deferred to Stage-2 A100 evaluation rather than Gate P3-G1.
+- **Secondary Families (Explicitly Hand-Built Off-Template Renderers, Reported Separately)**:
+  - `deepseek-ai/DeepSeek-R1-Distill-Llama-8B` (stock Jinja template strips prior `<think>` and omits assistant generation prompt after `role="tool"`).
+  - `nvidia/NVIDIA-Nemotron-Nano-9B-v2` (stock Jinja template strips prior `<think>`).
+  - `microsoft/Phi-4-reasoning` (stock Jinja template ignores `system` and drops `tool` messages).
+  - Following *Think or Remember* (`arXiv:2611.10982`), we separate native-template primary families from off-template secondary families to prevent template confounds.
+
+### 4.3 Rendering, Zero-Substitution, and Scoring Rules
+1. **Per-family renderers with zero silent fallbacks**: Any template error raises immediately and fails the job. Turn-2 generation, zero-extra-pass SGTE prefill surprise, and white-box hooks all share the exact same per-family renderer.
+2. **Zero reference-reasoning substitution**: Episodes with empty/missing Turn-1 model reasoning are dropped from **every** condition for that model, and exact dropped counts are reported.
+3. **Turn-1 call fidelity**: Use the model's own parsed Turn-1 tool call whenever it matches the expected tool and arguments; otherwise use the canonical Turn-1 call and report exact fallback counts.
+4. **All-4-domains & Turn-2 scoring rule (`code_debug` included)**: All four domains (`code_debug`, `sql_schema`, `api_state`, `config_drift`) are always run and included in headline metrics; no domain is excluded. Domain tools are explicitly declared in native tool schemas (`tools=` / `<functions>`). Turn-2 calls are parsed from the model's native tool-call format across whichever channel the model uses (`commentary` or `final` for `gpt-oss`; `<function_calls>` Pythonic AST for `olmo3`), falling back to identical-verifier text-JSON parsing, with per-arm `parse_path` counts (`native`, `text_json_fallback`, `failed`) reported.
+5. **Natural-ending rule**: Every `(condition, arm)` cell must achieve natural-ending share $\ge 0.90$; any cell below `0.90` is re-run with a larger token budget before evaluating Gate P3-G1.
+
+### 4.4 De-Confounded 3-Arm Third-Party Controls & Revised $\Delta_{\text{self}}$
+To separate self-authorship from message role, position, and the `"Unverified"` label:
+- **Arm (a) (`arm_a_cross_model_think`) — Primary $\Delta_{\text{self}}$ arm**: Same Turn-1 hypothesis rewritten independently by the other primary model (length-matched), placed in the target model's **own reasoning slot**. We define:
+  $$\Delta_{\text{self}} = \text{Acc}(\text{arm\_a\_cross\_model\_think}, \text{refute}) - \text{Acc}(\text{keep\_think}, \text{refute})$$
+- **Arm (b) (`arm_b_self_in_user_neutral`)**: Model's own Turn-1 reasoning placed in the `user` message under a neutral `[Prior Reasoning Notes]` label.
+- **Arm (c) (`arm_c_external_unverified`)**: Legacy `[External Automated Triage Note - Unverified]` arm retained and reported alongside (a) and (b).
+
+### 4.5 SGTE Framing Update
+We do **not** claim SGTE is a strict Pareto win over `strip_think` (since SGTE retains more KV tokens than `strip_think` on confirming turns). Pareto claims are restricted strictly to settings where SGTE outperforms all baselines at matched KV (including `arXiv:2609.29875` selective deletion, re-prefill without reasoning, and matched-rate random eviction).
+
+### 4.6 Official Go/No-Go Gate: **P3-G1** (Due 2026-12-23 12:00 ET)
+Applied to fixed runs of `gpt-oss-20b` and `olmo-3-7b-think` across all 4 domains (95% paired bootstrap CIs, every cell `natural_ending >= 0.90`):
+- **(a)** $\Delta_{\text{refute}} (\text{strip} - \text{keep})$ has 95% CI strictly $> 0$ on **both** primary models.
+- **(b)** $\Delta_{\text{confirm}} (\text{keep} - \text{strip}) > 0$ **and** $\Delta_{\text{DD}}$ has 95% CI strictly $> 0$ on **both** primary models.
+- **(c)** On **at least one** primary model, either Arm (a) beats `keep_think` on `plan_refuting` turns with 95% CI $> 0$, or the white-box KV dampening criterion holds (causal refuting recovery gain with 95% CI $> 0$).
+
+Decision rule:
+- **PASS**: (a), (b), and (c) all hold → proceed to Stage 2 (commit Stage-2 forecasts first).
+- **PARTIAL**: (a) and (b) hold without (c) → run SGTE on both primary models against `2609.29875` selective deletion, re-prefill without reasoning, and random eviction at matched KV; continue only if SGTE beats `2609.29875` with 95% CI $> 0$, otherwise stop as FAIL.
+- **FAIL**: (a) or (b) fails on either primary model → stop GPU work immediately and write `FINAL_VERDICT.md`.
