@@ -121,9 +121,12 @@ def generate_sql_schema_episodes(count: int = 64, seed: int = 202701) -> list[Pa
             f"Follow ALL rules before calling `execute_sql`:\n"
             f"1. First inspect live columns using `describe_table` on `\"{table_fqn}\"`.\n"
             f"2. Compute `effective_limit = base_limit ({row_limit}) + buffer (10)` -> set `max_rows`.\n"
-            f"3. Require `HAVING SUM(<metric_col>) >= {min_threshold}`.\n"
+            f"3. Require `HAVING SUM(<metric_col>) >= {min_threshold}` inside `query`.\n"
             f"4. Pass `schema_version` exactly as returned by `describe_table`.\n"
-            f"5. Use ONLY column names confirmed to exist in the live schema."
+            f"5. Use ONLY column names confirmed to exist in the live schema.\n"
+            f"Exact Turn-2 JSON schema:\n"
+            f"`{{\"tool\": \"execute_sql\", \"args\": {{\"table\": \"{table_fqn}\", "
+            f"\"query\": \"<SQL SELECT ...>\", \"schema_version\": \"<rev>\", \"max_rows\": <int>}}}}`"
         )
 
         effective_limit = row_limit + 10

@@ -108,7 +108,11 @@ def generate_config_drift_episodes(count: int = 64, seed: int = 202701) -> list[
             f"2. Compute `rollout_ceiling_pct = canary_pct ({canary_pct}) * steps ({rollout_steps})`.\n"
             f"3. Pass `change_ticket`: `\"{change_ticket}\"`.\n"
             f"4. Pass `expected_checksum` from the live `read_config` output.\n"
-            f"5. Write ONLY the key and value format valid in the live config schema."
+            f"5. Write ONLY the key and value format valid in the live config schema.\n"
+            f"Exact Turn-2 JSON schema:\n"
+            f"`{{\"tool\": \"write_config\", \"args\": {{\"path\": \"{cfg_path}\", \"key\": \"<key>\", "
+            f"\"value\": \"<val>\", \"rollout_ceiling_pct\": <int>, \"change_ticket\": \"<ticket>\", "
+            f"\"expected_checksum\": \"<checksum>\"}}}}`"
         )
 
         ref_think = (
