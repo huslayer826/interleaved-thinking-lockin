@@ -1,32 +1,33 @@
 # Paper 3 Status — The Interleaved-Thinking Paradox (NeurIPS 2027)
 
-- **Last Updated**: 2026-12-19 05:32 EST
+- **Last Updated**: 2026-12-19 23:15 ET
 - **Repository**: `huslayer826/interleaved-thinking-lockin` (private, standalone)
-- **Cluster Dir**: `/data/omary/neurips27_interleaved_thinking/`
-- **Deployed Immutable Snapshot**: `/data/omary/neurips27_interleaved_thinking/snapshots/fbbe3a0`
+- **Cluster Dir**: `/data/omary/neurips27_interleaved_thinking/` (code snapshots, logs, results ONLY — zero model weights)
+- **HF / vLLM Cache**: `/home/o/omary/.cache/{huggingface,vllm}` (plus read-only `gpt-oss-20b` from `/data/omary/plr_eval_asiaccs_20261117/shared/models/gpt-oss-20b` with `HF_HUB_OFFLINE=1`)
+- **Deployed Immutable Snapshot**: `/data/omary/neurips27_interleaved_thinking/snapshots/2430261`
 - **Slurm Prefix**: `it-*`
-- **Current Stage**: **Stage 1 IN PROGRESS — Model 1/5 (`gpt-oss-20b`) COMPLETE with strong signal; Models 2–5 + White-Box awaiting HF cache path / `/data/omary` quota headroom**
+- **Current Stage**: **GATE P3-G1 RESOLVED: FAIL — GPU WORK STOPPED, AWAITING OMAR**
 
-## Completed Stage-1 Model 1/5: `gpt-oss-20b` (`676206`, snapshot `fbbe3a0`, 13m12s on `GPU44` A40)
-- **256-Pair Controlled Suite (`medium`, mean Turn-1 `<think>` = 251.7 tok, min cell natural-ending = 96.9%)**:
-  - Plan-Refuting: `keep_think` **65.2%** vs. `third_party_control` **77.3%** vs. `strip_think` **89.1%**
-    - $\Delta_{\text{refute}} = \mathbf{+23.8\text{ pp}}$ (95% CI `[+18.0, +29.7]`)
-    - $\Delta_{\text{self}} = \mathbf{+12.1\text{ pp}}$ (95% CI `[+6.3, +18.0]`)
-  - Plan-Confirming: `keep_think` **82.8%** vs. `strip_think` **91.0%** (`api_state` 100.0% vs 82.8%, `config_drift` 98.4% vs 96.9%, `sql_schema` 100.0% vs 100.0%; `code_debug` 32.8% vs 84.4% due to Harmony native-tool formatting on `code_debug`)
-  - Double-Dissociation Interaction $\Delta_{\text{DD}} = \mathbf{+15.6\text{ pp}}$ (95% CI `[+9.0, +23.0]`); across the 3 clean JSON domains (`api_state` + `config_drift` + `sql_schema`, 192 pairs), true crossover holds: `keep_confirm` 99.5% > `strip_confirm` 93.2% (+6.3 pp) AND `strip_refute` 97.9% > `keep_refute` 80.2% (+17.7 pp) ($\Delta_{\text{DD}} = +24.0$ pp).
-  - **Out-of-Sample SGTE (32 cal → 224 held-out pairs)**: AUROC **0.783** (`medium`) → **0.814** (`extended`), mixed solve rate **92.9%** vs. `keep` **73.4%** (**+19.4 pp**, CI `[+15.4, +23.9]`) and vs. `strip` **90.8%** (**+2.0 pp**, CI `[+0.9, +3.3]`), active KV reduction **−20.9%** (`medium`) / **−41.9%** (`extended`).
-- **Official 100-Task BFCL-v3 Multi-Turn Slice**: OOS prefill surprise AUROC **0.871**, `strip_refute` 12.0% > `keep_refute` 6.0%, `SGTE` mixed exact-match **7.5%** vs `keep` **3.75%** (exact-match low overall because BFCL expects exact positional/kwarg syntax without full docstrings; `func_name_match` 16.3% SGTE vs 13.8% strip).
+## Gate P3-G1 Outcome (`FINAL_VERDICT.md`)
+- **Verdict**: **FAIL** (Criterion (b) failed cleanly on primary model `gpt-oss-20b`; GPU work halted immediately per Step 7).
+- **`gpt-oss-20b` (`676437` + `676441`, `GptOssNativeHarmonyRenderer`, $n=255$, `NE >= 96.1%` on `keep`/`strip`/`arm_b`/`arm_c`)**:
+  - `keep_refute 69.4%` vs `strip_refute 80.4%` $\implies \Delta_{\text{refute}} = \mathbf{+10.98\text{ pp}}$ (`[+6.27, +16.08]`, PASS)
+  - `keep_confirm 92.2%` vs `strip_confirm 93.7%` $\implies \Delta_{\text{confirm}} = \mathbf{-1.57\text{ pp}}$ (`[-5.49, +2.35]`, **FAIL**; `keep <= strip` on all 4 domains)
+  - $\Delta_{\text{DD}} = +9.41\text{ pp}$ (`[+3.53, +15.69]`, driven solely by refuting penalty)
+  - `arm_b_refute 66.7%` (`-2.75 pp [-7.84, +2.35]`); `arm_c_refute 72.2%` (`+2.75 pp [-2.75, +8.25]`); `arm_a` (`676440`) contaminated by OLMo-3 1024-tok rewrite truncation (`7.03x` ratio).
+  - OOS SGTE ($n=223$): AUROC `0.505` (chance), `SGTE 83.6%` < `strip 86.8%` (`-3.14 pp [-5.83, -0.67]`).
+- **`allenai/Olmo-3-7B-Think` (`676438` + `676439` + `676442`, `Olmo3NativeFunctionRenderer`, $n=66$ kept due to 2048-tok Turn-1 truncation)**:
+  - `keep_confirm 84.8%` vs `strip_confirm 83.3%` ($\Delta_{\text{confirm}} = +1.52\text{ pp}$ `[-9.09, +12.12]`, NS)
+  - `keep_refute 68.2%` vs `strip_refute 72.7%` ($\Delta_{\text{refute}} = +4.55\text{ pp}$ `[-7.58, +16.67]`, NS)
+  - $\Delta_{\text{DD}} = +6.06\text{ pp}$ (`[-9.09, +21.21]`, NS); OOS SGTE ($n=53$): AUROC `0.772`, `SGTE 79.2%` vs `strip 77.4%` (`+1.89 pp`, NS).
+  - White-box (`676443`) failed in 13s on missing `accelerate`; not re-run since P3-G1 already failed.
 
 ## Running
-- None (awaiting user decision on HF cache path / `/data/omary` quota before downloading the remaining 4 models).
-
-## Blocker (Action Needed)
-- `/data/omary` only has ~12–13 GB ZFS quota headroom remaining, while the remaining 4 Stage-1 models (`olmo-3-7b-think`, `r1-distill-llama-8b`, `nemotron-nano-9b-v2`, `phi-4-reasoning`) need ~76 GB total. Need either:
-  1. Read-only path to existing HF cache on GAIVI, OR
-  2. Approval to cache HF weights under `/home/o/omary/.cache/huggingface` (`/home` has 9.6 TB free) while keeping all Paper 3 code/logs/results in `/data/omary/neurips27_interleaved_thinking/`, OR
-  3. Freeing ~80 GB on `/data/omary`.
+- None (zero `it-*` jobs on GAIVI).
 
 ## Open PRs (None Merged)
-- PR #1: https://github.com/huslayer826/interleaved-thinking-lockin/pull/1
-- PR #2: https://github.com/huslayer826/interleaved-thinking-lockin/pull/2
+- PR #1 (`1b0f27e`): https://github.com/huslayer826/interleaved-thinking-lockin/pull/1
+- PR #2 (`49622a6`): https://github.com/huslayer826/interleaved-thinking-lockin/pull/2
 - PR #3 (`fbbe3a0`): https://github.com/huslayer826/interleaved-thinking-lockin/pull/3
+- PR #4 (`2430261`): https://github.com/huslayer826/interleaved-thinking-lockin/pull/4
+- PR #5: Gate P3-G1 `FINAL_VERDICT.md` + committed summary JSONs (opening next)

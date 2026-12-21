@@ -1,0 +1,22 @@
+{
+  "model_key": "gpt-oss-20b",
+  "family": "gpt_oss",
+  "model_source": "/data/omary/plr_eval_asiaccs_20261117/shared/models/gpt-oss-20b",
+  "is_local_offline": true,
+  "is_off_template": false,
+  "renderer_name": "GptOssNativeHarmonyRenderer",
+  "benchmark_fingerprint": "717d985b520179eeaa9f9719363a51b1644401a8f0117e61bcf2b78ae97f0ad1",
+  "total_episodes": 256,
+  "kept_episodes": 256,
+  "dropped_empty_think_count": 0,
+  "dropped_episode_ids": [],
+  "turn1_call_model_match_count": 255,
+  "turn1_call_reference_fallback_count": 1,
+  "turn1_call_parse_path_counts": {
+    "native": 255,
+    "text_json_fallback": 0,
+    "failed": 1
+  },
+  "turn1_natural_ending_rate": 0.99609375,
+  "turn1_mean_think_tokens_kept": 252.03125
+}
