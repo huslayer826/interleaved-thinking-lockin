@@ -21,9 +21,12 @@ from itlock.benchmark.tools import (
     format_pythonic_call,
     get_domain_tools_olmo3_str,
     get_domain_tools_openai,
+    get_multiturn_tools_olmo3_str,
+    get_multiturn_tools_openai,
 )
 from itlock.renderers.base import (
     EvalCondition,
+    HistoryTurn,
     ParsedToolCall,
     RenderedPrompt,
     Turn2RenderInput,
@@ -104,6 +107,33 @@ class FamilyRenderer:
         token_counter: Callable[[str], int] | None = None,
     ) -> tuple[str, str]:
         """Return `(prefix_before_tool_response, full_with_tool_response)` using this EXACT renderer."""
+        raise NotImplementedError
+
+    def render_multiturn(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> str:
+        """Render an arbitrary K-turn tool-use conversation preserving each turn's `think_text` (or stripping if None)."""
+        raise NotImplementedError
+
+    def render_multiturn_prefill_pair(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        """Return `(prefix_before_last_tool_response, full_with_last_tool_response)` for K-turn surprise scoring."""
         raise NotImplementedError
 
     def parse_tool_call(self, raw_text: str, visible_text: str) -> ParsedToolCall:
@@ -250,6 +280,88 @@ class GptOssRenderer(FamilyRenderer):
             tokenizer.apply_chat_template(full_msgs, **kwargs),
         )
 
+    def _build_multiturn_messages(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        history: list[HistoryTurn],
+        include_last_tool: bool = True,
+    ) -> list[dict[str, Any]]:
+        msgs: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        for idx, turn in enumerate(history):
+            call_id = f"call_{idx + 1}"
+            asst_msg: dict[str, Any] = {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": turn.tool_name, "arguments": dict(turn.tool_args)},
+                    }
+                ],
+            }
+            if turn.think_text is not None and turn.think_text.strip():
+                asst_msg["thinking"] = turn.think_text.strip()
+            msgs.append(asst_msg)
+            if include_last_tool or idx < len(history) - 1:
+                msgs.append(
+                    {
+                        "role": "tool",
+                        "name": turn.tool_name,
+                        "tool_call_id": call_id,
+                        "content": turn.tool_response,
+                    }
+                )
+        return msgs
+
+    def render_multiturn(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> str:
+        tools = get_multiturn_tools_openai(domain) if use_multiturn_tools else get_domain_tools_openai(domain)
+        msgs = self._build_multiturn_messages(system_prompt, user_prompt, history, include_last_tool=True)
+        kwargs: dict[str, Any] = {
+            "tools": tools,
+            "tokenize": False,
+            "add_generation_prompt": add_generation_prompt,
+        }
+        if reasoning_effort:
+            kwargs["reasoning_effort"] = reasoning_effort
+        return tokenizer.apply_chat_template(msgs, **kwargs)
+
+    def render_multiturn_prefill_pair(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        if not history:
+            raise ValueError("render_multiturn_prefill_pair requires non-empty history.")
+        tools = get_multiturn_tools_openai(domain) if use_multiturn_tools else get_domain_tools_openai(domain)
+        kwargs: dict[str, Any] = {"tools": tools, "tokenize": False, "add_generation_prompt": False}
+        if reasoning_effort:
+            kwargs["reasoning_effort"] = reasoning_effort
+        pref_msgs = self._build_multiturn_messages(system_prompt, user_prompt, history, include_last_tool=False)
+        full_msgs = self._build_multiturn_messages(system_prompt, user_prompt, history, include_last_tool=True)
+        return (
+            tokenizer.apply_chat_template(pref_msgs, **kwargs),
+            tokenizer.apply_chat_template(full_msgs, **kwargs),
+        )
+
     def parse_tool_call(self, raw_text: str, visible_text: str) -> ParsedToolCall:
         # 1. Native Harmony commentary/final `<|call|>` format across ANY channel.
         for rx in (_HARMONY_CALL_RE, _HARMONY_CALL_ALT_RE):
@@ -277,6 +389,18 @@ class GptOssRenderer(FamilyRenderer):
 # ---------------------------------------------------------------------------
 
 _OLMO_FC_RE = re.compile(r"<function_calls>(.*?)</function_calls>", re.DOTALL | re.IGNORECASE)
+_TURN2_JSON_HINT_RE = re.compile(r"\nExact Turn-2 JSON schema:\n.*$", re.DOTALL)
+
+
+def _strip_turn2_json_schema_hint(user_prompt: str) -> str:
+    """Remove the JSON-wrapper hint for native function-calling models like OLMo-3.
+
+    OLMo-3 declares exact tool signatures via `<functions>...</functions>` in the system message
+    and invokes them via `<function_calls>fn(k='v')</function_calls>`. Keeping a conflicting
+    `Exact Turn-2 JSON schema` suffix in `user_prompt` caused format drift between `keep_think`
+    and `strip_think` and excessive Turn-1 thinking length.
+    """
+    return _TURN2_JSON_HINT_RE.sub("", user_prompt).rstrip()
 
 
 class Olmo3Renderer(FamilyRenderer):
@@ -300,13 +424,14 @@ class Olmo3Renderer(FamilyRenderer):
         domain: DomainName,
         reasoning_effort: str | None = None,
     ) -> str:
+        clean_user = _strip_turn2_json_schema_hint(user_prompt)
         messages = [
             {
                 "role": "system",
                 "content": system_prompt,
                 "functions": get_domain_tools_olmo3_str(domain),
             },
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": clean_user},
         ]
         return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
@@ -316,7 +441,20 @@ class Olmo3Renderer(FamilyRenderer):
         token_counter: Callable[[str], int] | None = None,
         include_env_message: bool = True,
     ) -> tuple[list[dict[str, Any]], bool, bool]:
-        user_content, slot_think, in_slot, in_user = _select_user_and_think(inp, token_counter)
+        clean_inp = Turn2RenderInput(
+            system_prompt=inp.system_prompt,
+            user_prompt=_strip_turn2_json_schema_hint(inp.user_prompt),
+            domain=inp.domain,
+            turn1_think=inp.turn1_think,
+            turn1_tool_name=inp.turn1_tool_name,
+            turn1_tool_args=inp.turn1_tool_args,
+            tool_response=inp.tool_response,
+            condition=inp.condition,
+            cross_model_think=inp.cross_model_think,
+            hypothesis_summary=inp.hypothesis_summary,
+            reasoning_effort=inp.reasoning_effort,
+        )
+        user_content, slot_think, in_slot, in_user = _select_user_and_think(clean_inp, token_counter)
         asst_content = f"<think>{slot_think}</think>" if slot_think is not None else ""
         fn_call_str = format_pythonic_call(inp.turn1_tool_name, inp.turn1_tool_args)
 
@@ -377,6 +515,63 @@ class Olmo3Renderer(FamilyRenderer):
             raise ValueError("OLMo-3 template did not emit expected `<|im_start|>environment\\n` block.")
         prefix_prompt = full_prompt[: env_idx + len(env_marker)]
         return (prefix_prompt, full_prompt)
+
+    def render_multiturn(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> str:
+        clean_user = _strip_turn2_json_schema_hint(user_prompt)
+        fns = get_multiturn_tools_olmo3_str(domain) if use_multiturn_tools else get_domain_tools_olmo3_str(domain)
+        msgs: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt, "functions": fns},
+            {"role": "user", "content": clean_user},
+        ]
+        for turn in history:
+            asst_content = f"<think>{turn.think_text.strip()}</think>" if (turn.think_text and turn.think_text.strip()) else ""
+            msgs.append(
+                {
+                    "role": "assistant",
+                    "content": asst_content,
+                    "function_calls": format_pythonic_call(turn.tool_name, turn.tool_args),
+                }
+            )
+            msgs.append({"role": "environment", "content": turn.tool_response})
+        return tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=add_generation_prompt)
+
+    def render_multiturn_prefill_pair(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        if not history:
+            raise ValueError("render_multiturn_prefill_pair requires non-empty history.")
+        full_prompt = self.render_multiturn(
+            tokenizer,
+            system_prompt,
+            user_prompt,
+            domain,
+            history,
+            reasoning_effort=reasoning_effort,
+            add_generation_prompt=False,
+            use_multiturn_tools=use_multiturn_tools,
+        )
+        env_marker = "<|im_start|>environment\n"
+        env_idx = full_prompt.rfind(env_marker)
+        if env_idx == -1:
+            raise ValueError("OLMo-3 multi-turn template did not emit expected `<|im_start|>environment\\n` block.")
+        return (full_prompt[: env_idx + len(env_marker)], full_prompt)
 
     def parse_tool_call(self, raw_text: str, visible_text: str) -> ParsedToolCall:
         # 1. Native OLMo-3 `<function_calls>...</function_calls>` Pythonic parser.
@@ -489,6 +684,70 @@ class R1LlamaOffTemplateRenderer(FamilyRenderer):
         prefix, full, _, _ = self._render_core(tokenizer, inp, token_counter, add_generation_prompt=False)
         return prefix, full
 
+    def _render_multiturn_core(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        bos = getattr(tokenizer, "bos_token", None) or "<｜begin▁of▁sentence｜>"
+        tools = get_multiturn_tools_openai(domain) if use_multiturn_tools else get_domain_tools_openai(domain)
+        sys_txt = (
+            f"{system_prompt}\n\nAvailable tools (emit calls using native tool tags or a ```json "
+            f'{{"tool": "...", "args": {{...}}}}``` block):\n{json.dumps(tools, indent=2)}'
+        )
+        buf = f"{bos}{sys_txt}<｜User｜>{user_prompt}"
+        prefix_before_last_tool = buf
+        for idx, turn in enumerate(history):
+            args_json = json.dumps(turn.tool_args, sort_keys=True)
+            think_prefix = f"<think>\n{turn.think_text.strip()}\n</think>\n" if (turn.think_text and turn.think_text.strip()) else ""
+            call_block = (
+                f"<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>{turn.tool_name}\n"
+                f"```json\n{args_json}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>"
+            )
+            buf += f"<｜Assistant｜>{think_prefix}{call_block}<｜end▁of▁sentence｜><｜tool▁outputs▁begin｜><｜tool▁output▁begin｜>"
+            if idx == len(history) - 1:
+                prefix_before_last_tool = buf
+            buf += f"{turn.tool_response}<｜tool▁output▁end｜><｜tool▁outputs▁end｜>"
+        full = f"{buf}<｜Assistant｜><think>\n" if add_generation_prompt else buf
+        return prefix_before_last_tool, full
+
+    def render_multiturn(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> str:
+        _, full = self._render_multiturn_core(
+            tokenizer, system_prompt, user_prompt, domain, history, add_generation_prompt, use_multiturn_tools
+        )
+        return full
+
+    def render_multiturn_prefill_pair(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        if not history:
+            raise ValueError("render_multiturn_prefill_pair requires non-empty history.")
+        return self._render_multiturn_core(
+            tokenizer, system_prompt, user_prompt, domain, history, False, use_multiturn_tools
+        )
+
     def parse_tool_call(self, raw_text: str, visible_text: str) -> ParsedToolCall:
         for m in reversed(list(_R1_CALL_RE.finditer(raw_text))):
             try:
@@ -588,6 +847,68 @@ class NemotronOffTemplateRenderer(FamilyRenderer):
     ) -> tuple[str, str]:
         prefix, full, _, _ = self._render_core(inp, token_counter, add_generation_prompt=False)
         return prefix, full
+
+    def _render_multiturn_core(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        tools = get_multiturn_tools_openai(domain) if use_multiturn_tools else get_domain_tools_openai(domain)
+        sys_block = (
+            f"<SPECIAL_10>System\n{system_prompt}\n"
+            f"<AVAILABLE_TOOLS>{json.dumps(tools)}</AVAILABLE_TOOLS>\n"
+            f"To call a tool, output `<TOOLCALL>[{{\"name\": \"...\", \"arguments\": {{...}}}}]</TOOLCALL>`.\n"
+        )
+        buf = f"{sys_block}<SPECIAL_11>User\n{user_prompt}\n"
+        prefix_before_last_tool = buf
+        for idx, turn in enumerate(history):
+            think_prefix = f"<think>\n{turn.think_text.strip()}\n</think>\n" if (turn.think_text and turn.think_text.strip()) else ""
+            call_payload = json.dumps([{"name": turn.tool_name, "arguments": turn.tool_args}])
+            buf += (
+                f"<SPECIAL_11>Assistant\n{think_prefix}<TOOLCALL>{call_payload}</TOOLCALL>\n<SPECIAL_12>\n"
+                f"<SPECIAL_11>User\n<TOOL_RESPONSE>["
+            )
+            if idx == len(history) - 1:
+                prefix_before_last_tool = buf
+            buf += f"{turn.tool_response}]</TOOL_RESPONSE>\n"
+        full = f"{buf}<SPECIAL_11>Assistant\n<think>\n" if add_generation_prompt else buf
+        return prefix_before_last_tool, full
+
+    def render_multiturn(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> str:
+        _, full = self._render_multiturn_core(
+            system_prompt, user_prompt, domain, history, add_generation_prompt, use_multiturn_tools
+        )
+        return full
+
+    def render_multiturn_prefill_pair(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        if not history:
+            raise ValueError("render_multiturn_prefill_pair requires non-empty history.")
+        return self._render_multiturn_core(
+            system_prompt, user_prompt, domain, history, False, use_multiturn_tools
+        )
 
     def parse_tool_call(self, raw_text: str, visible_text: str) -> ParsedToolCall:
         for m in reversed(list(_NEMO_CALL_RE.finditer(visible_text)) or list(_NEMO_CALL_RE.finditer(raw_text))):
@@ -701,6 +1022,69 @@ class Phi4OffTemplateRenderer(FamilyRenderer):
 
     def parse_tool_call(self, raw_text: str, visible_text: str) -> ParsedToolCall:
         return parse_text_json_fallback(visible_text)
+
+    def _render_multiturn_core(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        tools = get_multiturn_tools_openai(domain) if use_multiturn_tools else get_domain_tools_openai(domain)
+        sys_txt = (
+            f"{system_prompt}\n\n"
+            f"Format your response as `<think>...</think>` followed by a single JSON tool call "
+            f'wrapped in ```json {{"tool": "...", "args": {{...}}}} ```.\n'
+            f"Available tools:\n{json.dumps(tools, indent=2)}"
+        )
+        buf = f"<|im_start|>system<|im_sep|>{sys_txt}<|im_end|><|im_start|>user<|im_sep|>{user_prompt}<|im_end|>"
+        prefix_before_last_tool = buf
+        for idx, turn in enumerate(history):
+            think_prefix = f"<think>\n{turn.think_text.strip()}\n</think>\n" if (turn.think_text and turn.think_text.strip()) else ""
+            call_json = json.dumps({"tool": turn.tool_name, "args": turn.tool_args}, sort_keys=True)
+            buf += (
+                f"<|im_start|>assistant<|im_sep|>{think_prefix}```json\n{call_json}\n```<|im_end|>"
+                f"<|im_start|>tool<|im_sep|>"
+            )
+            if idx == len(history) - 1:
+                prefix_before_last_tool = buf
+            buf += f"{turn.tool_response}<|im_end|>"
+        full = f"{buf}<|im_start|>assistant<|im_sep|>" if add_generation_prompt else buf
+        return prefix_before_last_tool, full
+
+    def render_multiturn(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        add_generation_prompt: bool = True,
+        use_multiturn_tools: bool = True,
+    ) -> str:
+        _, full = self._render_multiturn_core(
+            system_prompt, user_prompt, domain, history, add_generation_prompt, use_multiturn_tools
+        )
+        return full
+
+    def render_multiturn_prefill_pair(
+        self,
+        tokenizer: Any,
+        system_prompt: str,
+        user_prompt: str,
+        domain: DomainName,
+        history: list[HistoryTurn],
+        reasoning_effort: str | None = None,
+        use_multiturn_tools: bool = True,
+    ) -> tuple[str, str]:
+        if not history:
+            raise ValueError("render_multiturn_prefill_pair requires non-empty history.")
+        return self._render_multiturn_core(
+            system_prompt, user_prompt, domain, history, False, use_multiturn_tools
+        )
 
 
 _RENDERERS: dict[str, FamilyRenderer] = {

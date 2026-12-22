@@ -183,6 +183,61 @@ def get_domain_tools_olmo3_str(domain: DomainName) -> str:
     return json.dumps(fns)
 
 
+def get_multiturn_tools_openai(domain: DomainName) -> list[dict[str, Any]]:
+    """Return OpenAI-format tools for the 5-turn stateful horizon benchmark (3 progressive probes + domain tools)."""
+    probes: list[dict[str, Any]] = [
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_topology",
+                "description": "Inspect live cluster/service topology table to find the active shard weight and suspected component.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "cluster_zone": {"type": "string", "description": "Target cluster zone identifier."},
+                    },
+                    "required": ["cluster_zone"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "trace_telemetry",
+                "description": "Query noisy telemetry logs for a trace_id to extract offset metrics, audit code, and fault warnings.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "trace_id": {"type": "string", "description": "Incident trace identifier."},
+                    },
+                    "required": ["trace_id"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "audit_policy",
+                "description": "Fetch the compliance policy matrix for a deployment tier to determine parameter formula multipliers.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "tier": {"type": "string", "description": "Deployment policy tier."},
+                    },
+                    "required": ["tier"],
+                },
+            },
+        },
+    ]
+    return probes + get_domain_tools_openai(domain)
+
+
+def get_multiturn_tools_olmo3_str(domain: DomainName) -> str:
+    """Serialize 5-turn stateful tools as JSON array string for OLMo-3 `system.functions`."""
+    fns = [t["function"] for t in get_multiturn_tools_openai(domain)]
+    return json.dumps(fns)
+
+
 def format_pythonic_call(tool_name: str, args: dict[str, Any]) -> str:
     """Format a tool call in OLMo-3's native Pythonic syntax: `func(k='v', n=2)`."""
     parts = [f"{k}={repr(v)}" for k, v in args.items()]

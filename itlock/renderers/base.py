@@ -22,6 +22,16 @@ ParsePath = Literal["native", "text_json_fallback", "failed"]
 
 
 @dataclass(frozen=True)
+class HistoryTurn:
+    """One completed assistant-tool turn inside a multi-turn trajectory."""
+
+    tool_name: str
+    tool_args: dict[str, Any]
+    tool_response: str
+    think_text: str | None = None
+
+
+@dataclass(frozen=True)
 class Turn2RenderInput:
     """Complete structured input required to render a Turn-2 prompt or SGTE prefill pair."""
 

@@ -115,6 +115,63 @@ def compute_prefill_surprise_from_logits(
     )
 
 
+def compute_contrastive_surprise_from_logprobs(
+    keep_logprobs: list[float] | np.ndarray,
+    strip_logprobs: list[float] | np.ndarray,
+    window_size: int = 8,
+    alpha_window: float = 0.35,
+) -> SurpriseMetrics:
+    """Compute format-invariant Contrastive Surprise (negative PMI): NLL_keep - NLL_strip.
+
+    For each aligned `<tool_response>` token i:
+        delta_nll[i] = (-keep_lp[i]) - (-strip_lp[i]) = strip_lp[i] - keep_lp[i].
+
+    Intrinsic surface entropy (JSON escaping, hashes, boilerplate syntax) cancels out identically:
+      - Positive delta_nll -> prior `<think>` made the observation LESS probable (contradiction).
+      - Negative delta_nll -> prior `<think>` predicted the observation (confirmation).
+    """
+    kp = np.asarray(keep_logprobs, dtype=np.float64)
+    sp = np.asarray(strip_logprobs, dtype=np.float64)
+    t_len = int(min(kp.size, sp.size))
+    if t_len == 0:
+        return SurpriseMetrics(
+            num_tool_tokens=0,
+            mean_nll=0.0,
+            p90_nll=0.0,
+            max_window_nll=0.0,
+            mean_entropy=0.0,
+            entropy_jump=0.0,
+            composite_surprise=0.0,
+            token_nlls=(),
+            token_entropies=(),
+        )
+
+    # Tail-align if a single boundary BPE merge differs at the prefix edge.
+    kp_aligned = kp[-t_len:]
+    sp_aligned = sp[-t_len:]
+    deltas = (-kp_aligned) - (-sp_aligned)
+
+    mean_delta = float(np.mean(deltas))
+    p90_delta = float(np.percentile(deltas, 90))
+    w = max(1, min(window_size, t_len))
+    cumsum = np.concatenate([[0.0], np.cumsum(deltas)])
+    window_means = (cumsum[w:] - cumsum[:-w]) / float(w)
+    max_window_delta = float(np.max(window_means))
+    composite = (1.0 - alpha_window) * mean_delta + alpha_window * max_window_delta
+
+    return SurpriseMetrics(
+        num_tool_tokens=t_len,
+        mean_nll=mean_delta,
+        p90_nll=p90_delta,
+        max_window_nll=max_window_delta,
+        mean_entropy=0.0,
+        entropy_jump=0.0,
+        composite_surprise=float(composite),
+        token_nlls=tuple(float(x) for x in deltas),
+        token_entropies=(),
+    )
+
+
 def compute_prefill_surprise_from_logprobs(
     token_logprobs: list[float] | np.ndarray,
     token_entropies: list[float] | np.ndarray | None = None,

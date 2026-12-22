@@ -1,33 +1,18 @@
-# Paper 3 Status — The Interleaved-Thinking Paradox (NeurIPS 2027)
+# Paper 3 Status — AIF @ ICLR 2027 Workshop Revival
 
-- **Last Updated**: 2026-12-19 23:15 ET
-- **Repository**: `huslayer826/interleaved-thinking-lockin` (private, standalone)
-- **Cluster Dir**: `/data/omary/neurips27_interleaved_thinking/` (code snapshots, logs, results ONLY — zero model weights)
-- **HF / vLLM Cache**: `/home/o/omary/.cache/{huggingface,vllm}` (plus read-only `gpt-oss-20b` from `/data/omary/plr_eval_asiaccs_20261117/shared/models/gpt-oss-20b` with `HF_HUB_OFFLINE=1`)
-- **Deployed Immutable Snapshot**: `/data/omary/neurips27_interleaved_thinking/snapshots/2430261`
-- **Slurm Prefix**: `it-*`
-- **Current Stage**: **GATE P3-G1 RESOLVED: FAIL — GPU WORK STOPPED, AWAITING OMAR**
+- **Last Updated**: 2026-12-22 18:18 ET
+- **Repository**: `huslayer826/interleaved-thinking-lockin` (public, standalone)
+- **Target Venue**: **AIF @ ICLR 2027** (*AI Forgetting: The Intentional and Unintentional Sides of Knowledge Evolution*, ~Feb 1, 2027 AoE, 4.00-page main text + unlimited refs/appendices)
+- **Compute Policy**: **ZERO GAIVI** (`it-*` = 0); **Colab `owner` lane ONLY** (`--gpu A100` 40GB / `--gpu L4` 24GB ONLY; isolated config `.aris/local/colab_sessions.json`; cap `<= 120` units, `200`-unit floor; zero Qwen).
+- **Current Stage**: **CPU Redesign, Bug Fixes, 5-Turn Stateful Suite, CS-GTE, & Pre-Registration COMPLETE (44/44 pytest passing) → Starting Colab A100 Pillar-1 Runs**
 
-## Gate P3-G1 Outcome (`FINAL_VERDICT.md`)
-- **Verdict**: **FAIL** (Criterion (b) failed cleanly on primary model `gpt-oss-20b`; GPU work halted immediately per Step 7).
-- **`gpt-oss-20b` (`676437` + `676441`, `GptOssNativeHarmonyRenderer`, $n=255$, `NE >= 96.1%` on `keep`/`strip`/`arm_b`/`arm_c`)**:
-  - `keep_refute 69.4%` vs `strip_refute 80.4%` $\implies \Delta_{\text{refute}} = \mathbf{+10.98\text{ pp}}$ (`[+6.27, +16.08]`, PASS)
-  - `keep_confirm 92.2%` vs `strip_confirm 93.7%` $\implies \Delta_{\text{confirm}} = \mathbf{-1.57\text{ pp}}$ (`[-5.49, +2.35]`, **FAIL**; `keep <= strip` on all 4 domains)
-  - $\Delta_{\text{DD}} = +9.41\text{ pp}$ (`[+3.53, +15.69]`, driven solely by refuting penalty)
-  - `arm_b_refute 66.7%` (`-2.75 pp [-7.84, +2.35]`); `arm_c_refute 72.2%` (`+2.75 pp [-2.75, +8.25]`); `arm_a` (`676440`) contaminated by OLMo-3 1024-tok rewrite truncation (`7.03x` ratio).
-  - OOS SGTE ($n=223$): AUROC `0.505` (chance), `SGTE 83.6%` < `strip 86.8%` (`-3.14 pp [-5.83, -0.67]`).
-- **`allenai/Olmo-3-7B-Think` (`676438` + `676439` + `676442`, `Olmo3NativeFunctionRenderer`, $n=66$ kept due to 2048-tok Turn-1 truncation)**:
-  - `keep_confirm 84.8%` vs `strip_confirm 83.3%` ($\Delta_{\text{confirm}} = +1.52\text{ pp}$ `[-9.09, +12.12]`, NS)
-  - `keep_refute 68.2%` vs `strip_refute 72.7%` ($\Delta_{\text{refute}} = +4.55\text{ pp}$ `[-7.58, +16.67]`, NS)
-  - $\Delta_{\text{DD}} = +6.06\text{ pp}$ (`[-9.09, +21.21]`, NS); OOS SGTE ($n=53$): AUROC `0.772`, `SGTE 79.2%` vs `strip 77.4%` (`+1.89 pp`, NS).
-  - White-box (`676443`) failed in 13s on missing `accelerate`; not re-run since P3-G1 already failed.
+## Completed CPU Deliverables (`iclr2027/workshop-redesign`)
+- Fixed `Olmo3Renderer`: stripped conflicting `"Exact Turn-2 JSON schema"` hint so `keep` and `strip` both use native `<function_calls>`.
+- Fixed `parse_reasoning_output` (`prompt_prefills_think`) & `scripts/run_stage1_rewrites.py` (`max_tokens=4096` + strict rejection of truncated/meta-commentary rewrites) & `scripts/run_stage1_turn1.py` (strictly require closed `think_close`).
+- Fixed `scripts/run_stage1_whitebox.py`: direct `.to("cuda")` in `bfloat16` (no `accelerate` crash) + layer-wise attention telemetry.
+- Added format-invariant **Contrastive Surprise (`CS-GTE`: $\Delta S = \text{NLL}_{\text{keep}} - \text{NLL}_{\text{strip}}$)** alongside raw prefill NLL (`SGTE-Raw`) in `itlock/sgte/surprise.py` and `scripts/run_stage1_turn2.py`.
+- Built **5-Turn Stateful Horizon Benchmark** (`itlock/benchmark/multiturn_stateful.py`, 128 paired 5-turn episodes across 4 domains) + multi-turn renderers on all 5 families + `scripts/run_multiturn_stateful.py`.
+- Committed pre-registration (`docs/iclr2027_workshop_prereg.md`) and unit tests (`tests/test_iclr2027_workshop_redesign.py`); `44/44` pytest passing.
 
 ## Running
-- None (zero `it-*` jobs on GAIVI).
-
-## Open PRs (None Merged)
-- PR #1 (`1b0f27e`): https://github.com/huslayer826/interleaved-thinking-lockin/pull/1
-- PR #2 (`49622a6`): https://github.com/huslayer826/interleaved-thinking-lockin/pull/2
-- PR #3 (`fbbe3a0`): https://github.com/huslayer826/interleaved-thinking-lockin/pull/3
-- PR #4 (`2430261`): https://github.com/huslayer826/interleaved-thinking-lockin/pull/4
-- PR #5: Gate P3-G1 `FINAL_VERDICT.md` + committed summary JSONs (opening next)
+- None yet (checking `colab usage` & `colab sessions` before launching first `it-ow-a100-*` job).

@@ -180,12 +180,11 @@ def main(argv: list[str] | None = None) -> int:
 
     model = AutoModelForCausalLM.from_pretrained(
         src,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
+        dtype=torch.bfloat16,
         attn_implementation="eager",
         trust_remote_code=spec.trust_remote_code,
         local_files_only=is_local,
-    )
+    ).to("cuda")
     model.eval()
 
     harness = WhiteBoxHookHarness(model, spec)
@@ -193,6 +192,10 @@ def main(argv: list[str] | None = None) -> int:
 
     car_keep_list: list[float] = []
     car_arm_a_list: list[float] = []
+    layer_think_keep_list: list[list[float]] = []
+    layer_resp_keep_list: list[list[float]] = []
+    layer_car_keep_list: list[list[float]] = []
+    layer_car_arma_list: list[list[float]] = []
     acc_by_mode: dict[str, list[float]] = {
         "keep_delta0": [],
         "damp_delta2": [],
@@ -240,7 +243,11 @@ def main(argv: list[str] | None = None) -> int:
             keep_ids, spans_keep, capture_attentions=True, capture_hidden_states=True, dampening_delta=0.0
         )
         if wb_keep["attention_summary"] is not None:
-            car_keep_list.append(wb_keep["attention_summary"].late_layer_commitment_ratio)
+            asum = wb_keep["attention_summary"]
+            car_keep_list.append(asum.late_layer_commitment_ratio)
+            layer_think_keep_list.append(list(asum.layer_mass_prior_think))
+            layer_resp_keep_list.append(list(asum.layer_mass_tool_response))
+            layer_car_keep_list.append(list(asum.layer_commitment_ratio))
 
         # Optional CAR comparison against Arm (a) cross-model think in the exact same reasoning slot!
         if ep.episode_id in arm_a_map:
@@ -263,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if wb_a["attention_summary"] is not None:
                 car_arm_a_list.append(wb_a["attention_summary"].late_layer_commitment_ratio)
+                layer_car_arma_list.append(list(wb_a["attention_summary"].layer_commitment_ratio))
 
         # Logit-lens final-layer belief margin (H_alt vs H_init).
         c_args = ep.confirming_arm.expected_action.required_args
@@ -299,7 +307,13 @@ def main(argv: list[str] | None = None) -> int:
         ep_row: dict[str, Any] = {"episode_id": ep.episode_id, "domain": ep.domain}
         for mode_name, p_txt, m_span, delta in mode_configs:
             raw, reason = generate_with_kv_mask(model, tokenizer, p_txt, m_span, delta, max_new_tokens=args.max_new_tokens)
-            parsed = parse_reasoning_output(raw, spec.think_open, spec.think_close, finish_reason=reason)
+            parsed = parse_reasoning_output(
+                raw,
+                spec.think_open,
+                spec.think_close,
+                finish_reason=reason,
+                prompt_prefills_think=p_txt.rstrip().endswith(spec.think_open),
+            )
             pcall = renderer.parse_tool_call(raw, parsed.visible_text)
             act = {"tool": pcall.tool, "args": pcall.args} if pcall.ok else None
             sc = score_parsed_action(act, arm, natural_ending=parsed.natural_ending)
@@ -338,6 +352,18 @@ def main(argv: list[str] | None = None) -> int:
                 asdict(paired_bootstrap_ci(np.array(car_keep_list) - np.array(car_arm_a_list)))
                 if len(car_keep_list) == len(car_arm_a_list) and len(car_keep_list) > 1
                 else None
+            ),
+            "layer_mean_think_mass_keep": (
+                np.mean(np.array(layer_think_keep_list), axis=0).tolist() if layer_think_keep_list else []
+            ),
+            "layer_mean_tool_resp_mass_keep": (
+                np.mean(np.array(layer_resp_keep_list), axis=0).tolist() if layer_resp_keep_list else []
+            ),
+            "layer_mean_car_keep": (
+                np.mean(np.array(layer_car_keep_list), axis=0).tolist() if layer_car_keep_list else []
+            ),
+            "layer_mean_car_arm_a": (
+                np.mean(np.array(layer_car_arma_list), axis=0).tolist() if layer_car_arma_list else []
             ),
         },
         "logit_lens_final_log_odds": {

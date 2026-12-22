@@ -128,7 +128,11 @@ def test_all_families_conditions_arms_strict_invariants(family, tok_factory, exp
     t1_call = json.loads(ep.turn1_call_json)
 
     t1 = renderer.render_turn1(tok, ep.system_prompt, ep.user_prompt, ep.domain, reasoning_effort="medium")
-    assert ep.user_prompt in t1
+    if family == "olmo3":
+        assert "Exact Turn-2 JSON schema" not in t1
+        assert ep.user_prompt.split("\nExact Turn-2 JSON schema:")[0] in t1
+    else:
+        assert ep.user_prompt in t1
 
     for cond in CONDITIONS:
         rendered = {}
