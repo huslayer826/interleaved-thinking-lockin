@@ -2,6 +2,7 @@
 
 from itlock.renderers.base import (
     EvalCondition,
+    HistoryTurn,
     ParsePath,
     ParsedToolCall,
     RenderedPrompt,

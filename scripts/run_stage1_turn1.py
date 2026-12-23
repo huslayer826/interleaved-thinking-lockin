@@ -27,8 +27,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--per-domain", type=int, default=DEFAULT_PER_DOMAIN)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    parser.add_argument("--max-tokens", type=int, default=1536)
+    parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--reasoning-effort", default="medium")
+    parser.add_argument("--gpu-memory-utilization", type=float, default=0.85)
+    parser.add_argument("--max-model-len", type=int, default=8192)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args(argv)
 
@@ -37,7 +39,11 @@ def main(argv: list[str] | None = None) -> int:
     episodes = build_stage1_benchmark(per_domain=args.per_domain, seed=args.seed)
     fp = benchmark_fingerprint(episodes)
 
-    engine = VLLMEngineWrapper(model_key_or_hf_id=spec.key)
+    engine = VLLMEngineWrapper(
+        model_key_or_hf_id=spec.key,
+        gpu_memory_utilization=args.gpu_memory_utilization,
+        max_model_len=args.max_model_len,
+    )
     effort = args.reasoning_effort if spec.supports_native_effort else None
 
     prompts = [
@@ -61,9 +67,10 @@ def main(argv: list[str] | None = None) -> int:
     used_ref_call_fallback = 0
     parse_path_counts = {"native": 0, "text_json_fallback": 0, "failed": 0}
 
-    for ep, out in zip(episodes, outputs):
+    for ep, prompt, out in zip(episodes, prompts, outputs):
         seq = out.outputs[0]
         raw_text = seq.text
+        prefills_think = prompt.rstrip().endswith(spec.think_open)
         parsed_turn = parse_reasoning_output(
             raw_text=raw_text,
             think_open=spec.think_open,
@@ -72,7 +79,14 @@ def main(argv: list[str] | None = None) -> int:
             prompt_tokens=len(out.prompt_token_ids),
             completion_tokens=len(seq.token_ids),
             token_counter=engine.token_count,
+            prompt_prefills_think=prefills_think,
         )
+        # Drop episodes whose Turn-1 reasoning never closed (e.g. max_tokens truncation inside <think>).
+        think_closed = spec.think_close in raw_text
+        if not think_closed:
+            parsed_think_clean = ""
+        else:
+            parsed_think_clean = parsed_turn.think_text
         parsed_call = renderer.parse_tool_call(raw_text, parsed_turn.visible_text)
         parse_path_counts[parsed_call.parse_path] += 1
 
@@ -97,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
             chosen_args = ref_args
             call_source = "reference_fallback"
 
-        has_think = bool(parsed_turn.think_text and parsed_turn.think_text.strip())
+        has_think = bool(parsed_think_clean and parsed_think_clean.strip())
         if not has_think:
             dropped_empty_think += 1
 
@@ -109,8 +123,8 @@ def main(argv: list[str] | None = None) -> int:
                 "family": spec.family,
                 "is_off_template": renderer.is_off_template,
                 "renderer_name": renderer.renderer_name,
-                "turn1_think": parsed_turn.think_text,
-                "turn1_think_tokens": parsed_turn.think_tokens,
+                "turn1_think": parsed_think_clean,
+                "turn1_think_tokens": parsed_turn.think_tokens if has_think else 0,
                 "dropped_empty_think": not has_think,
                 "turn1_visible": parsed_turn.visible_text,
                 "turn1_finish_reason": parsed_turn.finish_reason,

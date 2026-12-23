@@ -15,6 +15,7 @@ from itlock.sgte.radix_sim import (
 )
 from itlock.sgte.surprise import (
     SurpriseMetrics,
+    compute_contrastive_surprise_from_logprobs,
     compute_prefill_surprise_from_logits,
     compute_prefill_surprise_from_logprobs,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "SurpriseSignalName",
     "build_causal_visibility_mask",
     "calibrate_threshold_tau",
+    "compute_contrastive_surprise_from_logprobs",
     "compute_prefill_surprise_from_logits",
     "compute_prefill_surprise_from_logprobs",
     "decide_sgte",

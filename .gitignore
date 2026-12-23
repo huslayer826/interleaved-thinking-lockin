@@ -32,8 +32,9 @@ checkpoints/
 .vscode/
 .idea/
 
-# Local-only scorecard (NEVER commit)
+# Local-only scorecard and Colab session state (NEVER commit)
 .aris/local/SCORECARD.md
+.aris/local/colab_sessions.json
 
 # Credentials (NEVER commit)
 .env

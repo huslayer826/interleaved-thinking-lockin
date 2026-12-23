@@ -75,11 +75,15 @@ def parse_reasoning_output(
     prompt_tokens: int = 0,
     completion_tokens: int = 0,
     token_counter: Callable[[str], int] | None = None,
+    prompt_prefills_think: bool = False,
 ) -> ParsedTurnOutput:
     """Extract the reasoning span and visible response from raw assistant output.
 
     Handles explicit `<think>...</think>` blocks, OpenAI Harmony `<|channel|>analysis<|message|>...<|end|>`
     blocks, and implicit-open templates where the chat template pre-fills `<think>` in the prompt.
+    When `prompt_prefills_think=True` and no `think_close` appears (e.g. `max_tokens` truncation),
+    the entire output is treated as unclosed `think_text` with `visible_text=""` rather than leaking
+    unclosed thinking prose into `visible_text`.
     """
     counter = token_counter or approximate_token_count
     open_idx = raw_text.find(think_open)
@@ -100,6 +104,11 @@ def parse_reasoning_output(
         think_text = raw_text[open_idx + len(think_open) :].strip()
         visible_text = _clean_visible_text(raw_text[:open_idx])
         span = (open_idx, len(raw_text))
+    elif prompt_prefills_think and raw_text.strip():
+        # Implicit-open template truncated before closing tag: do NOT leak monologue into visible_text.
+        think_text = raw_text.strip()
+        visible_text = ""
+        span = (0, len(raw_text))
     else:
         think_text = ""
         visible_text = _clean_visible_text(raw_text)

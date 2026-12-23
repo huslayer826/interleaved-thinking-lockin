@@ -1,0 +1,25 @@
+{
+  "model_key": "gpt-oss-20b",
+  "family": "gpt_oss",
+  "model_source": "openai/gpt-oss-20b",
+  "is_local_offline": false,
+  "is_off_template": false,
+  "renderer_name": "GptOssNativeHarmonyRenderer",
+  "benchmark_fingerprint": "717d985b520179eeaa9f9719363a51b1644401a8f0117e61bcf2b78ae97f0ad1",
+  "total_episodes": 256,
+  "kept_episodes": 254,
+  "dropped_empty_think_count": 2,
+  "dropped_episode_ids": [
+    "api_state_000",
+    "config_drift_056"
+  ],
+  "turn1_call_model_match_count": 254,
+  "turn1_call_reference_fallback_count": 2,
+  "turn1_call_parse_path_counts": {
+    "native": 254,
+    "text_json_fallback": 0,
+    "failed": 2
+  },
+  "turn1_natural_ending_rate": 0.9921875,
+  "turn1_mean_think_tokens_kept": 263.96062992125985
+}

@@ -24,7 +24,11 @@ from itlock.eval.vllm_backend import (
 from itlock.models import validate_model_allowed
 from itlock.renderers import EvalCondition, Turn2RenderInput, get_family_renderer
 from itlock.sgte.radix_sim import estimate_kv_accounting
-from itlock.sgte.surprise import SurpriseMetrics, compute_prefill_surprise_from_logprobs
+from itlock.sgte.surprise import (
+    SurpriseMetrics,
+    compute_contrastive_surprise_from_logprobs,
+    compute_prefill_surprise_from_logprobs,
+)
 from itlock.trace import parse_reasoning_output
 
 
@@ -37,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--reasoning-effort", default="medium")
+    parser.add_argument("--gpu-memory-utilization", type=float, default=0.85)
+    parser.add_argument("--max-model-len", type=int, default=8192)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args(argv)
 
@@ -83,19 +89,25 @@ def main(argv: list[str] | None = None) -> int:
         conditions.append("arm_a_cross_model_think")
     conditions.extend(["arm_b_self_in_user_neutral", "arm_c_external_unverified"])
 
-    engine = VLLMEngineWrapper(model_key_or_hf_id=spec.key)
+    engine = VLLMEngineWrapper(
+        model_key_or_hf_id=spec.key,
+        gpu_memory_utilization=args.gpu_memory_utilization,
+        max_model_len=args.max_model_len,
+    )
     effort = args.reasoning_effort if spec.supports_native_effort else None
 
-    # 1. Zero-extra-pass prefill surprise on <tool_response> under `keep_think` using the EXACT same renderer!
-    s_prompts: list[str] = []
-    s_plens: list[int] = []
+    # 1. Prefill surprise on <tool_response> under `keep_think` (raw NLL) AND `strip_think` (contrastive -PMI)!
+    s_prompts_keep: list[str] = []
+    s_plens_keep: list[int] = []
+    s_prompts_strip: list[str] = []
+    s_plens_strip: list[int] = []
     s_keys: list[tuple[str, ArmType]] = []
 
     for ep in active_episodes:
         t1 = t1_rows[ep.episode_id]
         for arm_type in ("plan_confirming", "plan_refuting"):
             arm = ep.get_arm(arm_type)  # type: ignore[arg-type]
-            rin = Turn2RenderInput(
+            rin_keep = Turn2RenderInput(
                 system_prompt=ep.system_prompt,
                 user_prompt=ep.user_prompt,
                 domain=ep.domain,
@@ -107,21 +119,41 @@ def main(argv: list[str] | None = None) -> int:
                 hypothesis_summary=ep.hypothesis_summary,
                 reasoning_effort=effort,
             )
-            prefix_txt, full_txt = renderer.render_tool_prefill_pair(
-                engine.tokenizer, rin, token_counter=engine.token_count
+            rin_strip = Turn2RenderInput(
+                system_prompt=ep.system_prompt,
+                user_prompt=ep.user_prompt,
+                domain=ep.domain,
+                turn1_think=t1["turn1_think"],
+                turn1_tool_name=t1["turn1_call_tool"],
+                turn1_tool_args=dict(t1["turn1_call_args"]),
+                tool_response=arm.tool_response,
+                condition="strip_think",
+                hypothesis_summary=ep.hypothesis_summary,
+                reasoning_effort=effort,
             )
-            plen = len(engine.tokenizer.encode(prefix_txt, add_special_tokens=True))
-            s_prompts.append(full_txt)
-            s_plens.append(plen)
+            pref_k, full_k = renderer.render_tool_prefill_pair(
+                engine.tokenizer, rin_keep, token_counter=engine.token_count
+            )
+            pref_s, full_s = renderer.render_tool_prefill_pair(
+                engine.tokenizer, rin_strip, token_counter=engine.token_count
+            )
+            s_prompts_keep.append(full_k)
+            s_plens_keep.append(len(engine.tokenizer.encode(pref_k, add_special_tokens=True)))
+            s_prompts_strip.append(full_s)
+            s_plens_strip.append(len(engine.tokenizer.encode(pref_s, add_special_tokens=True)))
             s_keys.append((ep.episode_id, arm_type))  # type: ignore[arg-type]
 
-    s_outs = engine.generate_batch(s_prompts, max_tokens=1, temperature=0.0, prompt_logprobs=1)
+    s_outs_keep = engine.generate_batch(s_prompts_keep, max_tokens=1, temperature=0.0, prompt_logprobs=1)
+    s_outs_strip = engine.generate_batch(s_prompts_strip, max_tokens=1, temperature=0.0, prompt_logprobs=1)
     surprise_by_ep_arm: dict[tuple[str, str], SurpriseMetrics] = {}
-    for (eid, arm_type), plen, out in zip(s_keys, s_plens, s_outs):
-        lps = extract_tool_response_logprobs_from_vllm(
-            list(out.prompt_token_ids), out.prompt_logprobs, plen
-        )
-        surprise_by_ep_arm[(eid, arm_type)] = compute_prefill_surprise_from_logprobs(lps)
+    contrastive_by_ep_arm: dict[tuple[str, str], SurpriseMetrics] = {}
+    for (eid, arm_type), plen_k, out_k, plen_s, out_s in zip(
+        s_keys, s_plens_keep, s_outs_keep, s_plens_strip, s_outs_strip
+    ):
+        lps_k = extract_tool_response_logprobs_from_vllm(list(out_k.prompt_token_ids), out_k.prompt_logprobs, plen_k)
+        lps_s = extract_tool_response_logprobs_from_vllm(list(out_s.prompt_token_ids), out_s.prompt_logprobs, plen_s)
+        surprise_by_ep_arm[(eid, arm_type)] = compute_prefill_surprise_from_logprobs(lps_k)
+        contrastive_by_ep_arm[(eid, arm_type)] = compute_contrastive_surprise_from_logprobs(lps_k, lps_s)
 
     # 2. Batched Turn-2 generation across all conditions x both arms.
     t2_prompts: list[str] = []
@@ -156,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     by_ep: dict[str, dict[tuple[str, str], dict[str, Any]]] = {ep.episode_id: {} for ep in active_episodes}
     trial_rows: list[dict[str, Any]] = []
 
-    for (ep, arm_type, cond, t1), out in zip(t2_meta, t2_outs):
+    for (ep, arm_type, cond, t1), prompt_str, out in zip(t2_meta, t2_prompts, t2_outs):
         seq = out.outputs[0]
         raw_text = seq.text
         parsed_turn = parse_reasoning_output(
@@ -167,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             prompt_tokens=len(out.prompt_token_ids),
             completion_tokens=len(seq.token_ids),
             token_counter=engine.token_count,
+            prompt_prefills_think=prompt_str.rstrip().endswith(spec.think_open),
         )
         parsed_call = renderer.parse_tool_call(raw_text, parsed_turn.visible_text)
         action_dict = {"tool": parsed_call.tool, "args": parsed_call.args} if parsed_call.ok else None
@@ -181,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         kv_acct = estimate_kv_accounting(p_toks, th_toks, c_toks, o_toks, kv_cond)
 
         s_metrics = surprise_by_ep_arm[(ep.episode_id, arm_type)]
+        cs_metrics = contrastive_by_ep_arm[(ep.episode_id, arm_type)]
         row = {
             "episode_id": ep.episode_id,
             "domain": ep.domain,
@@ -203,6 +237,8 @@ def main(argv: list[str] | None = None) -> int:
             "turn2_completion_tokens": parsed_turn.completion_tokens,
             "surprise_composite": s_metrics.composite_surprise,
             "surprise_mean_nll": s_metrics.mean_nll,
+            "contrastive_surprise_composite": cs_metrics.composite_surprise,
+            "contrastive_surprise_mean_nll": cs_metrics.mean_nll,
             "active_kv_tokens": kv_acct.active_kv_tokens,
             "kv_reduction_ratio": kv_acct.kv_reduction_ratio,
         }
@@ -271,6 +307,13 @@ def main(argv: list[str] | None = None) -> int:
         cal_per_domain=8,
         seed=args.seed,
     )
+    oos_cs_gte = evaluate_out_of_sample_sgte(
+        episodes=active_episodes,
+        by_ep=by_ep,
+        surprise_by_ep_arm=contrastive_by_ep_arm,
+        cal_per_domain=8,
+        seed=args.seed,
+    )
 
     low_ne_cells = {k: v for k, v in ne_rates.items() if v < 0.90}
 
@@ -307,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
             "delta_arm_c_external_unverified_minus_keep": asdict(paired_bootstrap_ci(cr - kr, seed=args.seed)),
         },
         "oos_sgte": asdict(oos_sgte),
+        "oos_cs_gte": asdict(oos_cs_gte),
     }
 
     out_json = args.output_dir / f"{spec.key}_turn2_summary.json"
