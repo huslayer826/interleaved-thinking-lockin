@@ -1,10 +1,13 @@
 \documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{textcomp,upquote}
 \usepackage{iclr2027_conference,times}
 \usepackage{amsmath,amssymb,booktabs,graphicx,microtype,xcolor}
 \usepackage[hidelinks]{hyperref}
 \usepackage{url}
-\usepackage{listings}
-\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,breakindent=0pt,columns=fullflexible,frame=single,framesep=4pt,keepspaces=true}
+\usepackage{listings,caption}
+\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,breakindent=0pt,columns=fullflexible,frame=single,framesep=4pt,keepspaces=true,upquote=true,aboveskip=6pt,belowskip=10pt}
+\captionsetup[lstlisting]{labelformat=empty,justification=raggedright,singlelinecheck=false,font=small,skip=4pt}
 \input{generated/numbers}
 \newcommand{\policy}[1]{\textsc{#1}}
 

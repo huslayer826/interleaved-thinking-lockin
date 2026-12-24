@@ -7,7 +7,7 @@ from itlock.crossover.items import build_items
 
 
 def listing(title: str, text: str) -> str:
-    return f"\\paragraph{{{title}}}\n\\begin{{lstlisting}}\n{text.strip()}\n\\end{{lstlisting}}\n"
+    return f"\\begin{{lstlisting}}[caption={{{title}}}]\n{text.strip()}\n\\end{{lstlisting}}\n"
 
 
 it = build_items("test")[0]
