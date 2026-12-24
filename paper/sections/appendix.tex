@@ -1,0 +1,25 @@
+\section{Predictions fixed before the test runs}
+\label{app:prereg}
+
+We fixed the design, the predictions and the order of runs in a dated commit before running any test item.
+The commit includes a hash of every string in the test split.
+
+\begin{enumerate}
+\item With old results visible, keeping reasoning raises lock-in under conflict.
+\item The content of the reasoning causes this. Over the three fates of old results together, the transplant lowers target accuracy when the evidence agrees and raises it when the evidence conflicts.
+\item With old results removed, keeping reasoning raises recall.
+\item With notes in place of old results, stripping reasoning raises success.
+\item Stripping with notes succeeds more often than keeping or stripping with results removed.
+\end{enumerate}
+
+Each prediction counts as supported if its 95\% interval excludes zero.
+We ran gpt-oss-20b first. If it had shown less than 5 points of lock-in in the first test, we would have stopped and reported a null.
+We call a finding general only if it holds in at least three of the four models.
+
+The wording of the prompts was tuned on eight development items with a quantised copy of gpt-oss-20b, none of which share a suspect pair with the test items.
+Tuning addressed agents that repeated finished steps or kept no notes. It did not touch the telemetry, the live check, the scoring or the conflict manipulation.
+
+\section{Prompts and example ticket}
+\label{app:prompts}
+
+\input{generated/prompts}
