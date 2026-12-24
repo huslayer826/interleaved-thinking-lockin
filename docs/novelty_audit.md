@@ -3,6 +3,8 @@
 - **Date**: 2026-12-18
 - **Target Paper**: *"The Interleaved-Thinking Paradox: Why Keeping Past Reasoning Causes Belief Lock-In When Tools Contradict the Plan — and Surprise-Gated Thought Eviction (SGTE)"* (NeurIPS 2027)
 - **Audit Scope**: Full-PDF / full-text reads of **56+ papers** across three literature clusters (Cluster 1: Interleaved Thinking & KV/Context Pruning; Cluster 2: Multi-Turn Reasoning & Belief/State Tracking; Cluster 3: Cognitive Lock-In, Self-Correction, CoT Anchoring, & Hybrid SSM Mechanics) plus 2025–2026 serving/API specifications (DeepSeek-V3.2, Anthropic Interleaved Thinking, OpenAI Responses API, vLLM reasoning parsers).
+> **Superseded in part.** See the addendum of 2026-12-24 at the end.
+
 - **Policy Note**: No snippet-only citations; every arXiv ID, venue, section, equation, and empirical number below was verified directly from the full paper (with the single exception of one double-blind ICLR 2027 OpenReview submission whose PDF is restricted during review, noted explicitly below).
 
 ---
@@ -111,3 +113,15 @@
 3. **Verified 2026 Vendor Defaults (Replacing Overbroad "Industry Never Strips" Claim)**:
    - Vendors historically kept reasoning inside a tool loop (as `gpt-oss`'s template does) while dropping it at new user turns; 2026 APIs moved to preserving reasoning across turns as well — verified in vendor docs for **Anthropic Claude Opus 4.5 / Sonnet 4.5+** (full unmodified thinking block preservation), **OpenAI GPT-5.6** (`reasoning.context` defaulting to `"all_turns"`), and **DeepSeek V4** (passing back `reasoning_content` across previous turns whenever `tools` is present). Thus keeping reasoning across tool turns is the concrete production default that our `plan_refuting` arm penalizes.
 4. **Scoped C3 Claim**: Because *Thought Anchors* (`2506.19143`)'s late-layer receiver-head pattern does not generalize cleanly to `R1-Distill-Llama-8B`, we keep C3 scoped to modest, directly measured attention-mass & KV-dampening diagnostics rather than universal receiver-head claims.
+
+---
+
+## Addendum, 2026-12-24: re-check for the crossover design
+
+Read again in full text for this design. This replaces the "strong novelty, zero scoop" verdict above, which was written for an earlier design and is too generous.
+
+- **2609.29875 (Wang et al.)** already concludes that reasoning is most valuable when it is the only reliable carrier of derived state. Our H3 and part of H5 test a claim they made, so they are not new ideas. New here: we set by design what else holds the facts, and we measure the harm from stale belief on the same items.
+- **2610.20805 (Li et al.)** already crosses evidence versions with reasoning traces and reports stale conclusions, including for gpt-oss-20b. New here: agents with their own tool calls, a matched agree condition with identical text, separate belief and memory scores, and the fate of old tool results.
+- **2611.00518 (AC3)** already uses a separate call that never sees the assistant's outputs. Our notes borrow that principle.
+
+What we can claim: one controlled design in which the same reasoning helps or hurts depending on whether anything else holds the facts, with a transplant test that the harm comes from its content.
