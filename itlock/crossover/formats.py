@@ -26,6 +26,7 @@ class Step:
     result: str
     kind: str = ""
     note: str = ""
+    note_tokens: int = 0
 
 
 @dataclass(frozen=True)

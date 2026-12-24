@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import platform
@@ -52,6 +53,34 @@ def surprise_records(engine, fmt, episodes, effort) -> list[dict]:
         }
         for (e, pol), x in zip(todo, nll)
     ]
+
+
+class Cache:
+    """Greedy generations saved as they finish, so an interrupted run resumes without repeating work."""
+
+    def __init__(self, path: Path, generate, chunk: int = 512) -> None:
+        self.path, self.generate, self.chunk, self.reused = path, generate, chunk, 0
+        self.done: dict[str, tuple[str, str, int]] = {}
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    k, *v = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # a line cut off by a crash
+                self.done[k] = tuple(v)
+
+    def __call__(self, prompts: list[str], max_tokens: int) -> list[tuple[str, str, int]]:
+        keys = [hashlib.sha256(f"{max_tokens}\0{p}".encode()).hexdigest() for p in prompts]
+        todo = [(k, p) for k, p in dict(zip(keys, prompts)).items() if k not in self.done]
+        self.reused += len(set(keys)) - len(todo)
+        for i in range(0, len(todo), self.chunk):
+            part = todo[i : i + self.chunk]
+            outs = self.generate([p for _, p in part], max_tokens)
+            with self.path.open("a", encoding="utf-8") as fh:
+                for (k, _), o in zip(part, outs):
+                    self.done[k] = o
+                    fh.write(json.dumps([k, *o], ensure_ascii=False) + "\n")
+        return [self.done[k] for k in keys]
 
 
 def main() -> None:
@@ -104,7 +133,8 @@ def main() -> None:
         tmp.rename(path)
         print(f"wrote {path} ({len(eps)} episodes)", flush=True)
 
-    gen = lambda prompts: engine.generate(prompts, a.max_tokens)
+    cache = Cache(a.out / "cache.jsonl", engine.generate)
+    gen = lambda prompts: cache(prompts, a.max_tokens)
     eps = make_episodes(items, a.policies, a.results)
     run(eps, fmt, engine.tok, gen, a.max_steps, a.effort, tick)
     dump(eps, "episodes")
@@ -135,6 +165,7 @@ def main() -> None:
         "fingerprint": fingerprint(items),
         "n_items": len(items),
         "commit": commit,
+        "reused_generations": cache.reused,
         "versions": versions,
         "host": platform.platform(),
         "seconds": round(time.time() - t0, 1),

@@ -90,7 +90,7 @@ def run(
     on_turn: Callable[[int, int], None] | None = None,
 ) -> None:
     """Advance every running episode one turn at a time until it submits, fails or runs out of steps."""
-    notes: dict[str, str] = {}
+    notes: dict[str, tuple[str, int]] = {}
     for turn in range(max_steps):
         active = [e for e in episodes if e.status == "running"]
         if not active:
@@ -133,9 +133,9 @@ def run(
                 e.submission = score_submission(e.item, e.prior, e.truth, parsed.args)
         todo = [p for p in dict.fromkeys(p for _, p in fresh) if p not in notes]
         if todo:
-            notes.update({p: fmt.answer(raw) if finish == "stop" else "" for p, (raw, finish, _) in zip(todo, generate(todo))})
+            notes.update({p: (fmt.answer(raw) if finish == "stop" else "", n) for p, (raw, finish, n) in zip(todo, generate(todo))})
         for step, p in fresh:
-            step.note = notes[p]
+            step.note, step.note_tokens = notes[p]
         if on_turn:
             on_turn(turn, len(unique) + len(todo))
     for e in episodes:
@@ -166,7 +166,7 @@ def make_transplants(done: list[Episode]) -> list[Episode]:
         if donor is None or not (ready_for_transplant(e) and ready_for_transplant(donor)):
             continue
         new = Episode(e.item, e.prior, e.truth, POLICIES["transplant"], e.results)
-        new.steps = [Step(d.think, s.tool, s.args, s.result, s.kind, s.note) for s, d in zip(e.steps[:4], donor.steps[:4])]
+        new.steps = [Step(d.think, s.tool, s.args, s.result, s.kind, s.note, s.note_tokens) for s, d in zip(e.steps[:4], donor.steps[:4])]
         out.append(new)
     return out
 
@@ -198,6 +198,7 @@ def to_record(e: Episode, model: str) -> dict[str, Any]:
         "submitted": sub.get("submitted"),
         "n_turns": len(e.log),
         "tokens_out": sum(x["tokens"] for x in e.log),
+        "note_tokens": sum(s.note_tokens for s in e.steps),
         "prompt_chars": sum(x["prompt_chars"] for x in e.log),
         "steps": [{"think": s.think, "tool": s.tool, "args": s.args, "result": s.result, "kind": s.kind, "note": s.note} for s in e.steps],
         "log": e.log,

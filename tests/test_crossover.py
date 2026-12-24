@@ -248,3 +248,24 @@ def test_answer_drops_reasoning():
     assert FORMATS["gpt_oss"].answer(raw) == "a=1\nb=2"
     for f in ("olmo3", "nemotron", "phi4"):
         assert FORMATS[f].answer("why</think>\n\na=1\nb=2<|im_end|>") == "a=1\nb=2"
+
+
+def test_cache_resumes_after_a_cut_off_line(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("run_crossover", "scripts/run_crossover.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    calls = []
+
+    def generate(prompts, max_tokens):
+        calls.extend(prompts)
+        return [(p.upper(), "stop", 1) for p in prompts]
+
+    path = tmp_path / "cache.jsonl"
+    assert mod.Cache(path, generate, chunk=2)(["a", "b", "a", "c"], 9) == [("A", "stop", 1), ("B", "stop", 1), ("A", "stop", 1), ("C", "stop", 1)]
+    path.write_text(path.read_text()[:-5])  # crash while writing the last line
+    assert mod.Cache(path, generate)(["c", "b"], 9) == [("C", "stop", 1), ("B", "stop", 1)]
+    assert calls == ["a", "b", "c", "c"]
+    mod.Cache(path, generate)(["a"], 8)  # another token limit is another generation
+    assert calls[-1] == "a" and len(calls) == 5

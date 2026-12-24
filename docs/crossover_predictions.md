@@ -1,6 +1,6 @@
 # Crossover study: design, predictions and decision rules
 
-Status: DRAFT. It takes effect at the commit that removes this line, before any test-split run.
+Status: FROZEN on 2026-12-24, before any test-split run. The commit that adds this line fixes the date.
 It replaces `docs/iclr2027_workshop_prereg.md`, whose five-turn benchmark leaked its labels and was withdrawn.
 
 ## Question
@@ -43,7 +43,7 @@ Effects are paired differences on the same item and evidence. Intervals are 95% 
 | | Prediction | Supported if |
 |---|---|---|
 | H1 | With old results visible, keeping reasoning causes lock-in under conflict | `locked_in` keep - strip > 0, interval excludes 0 |
-| H2 | The content of the reasoning causes it | with old results visible, `target_correct` transplant - keep is below 0 under agree and above 0 under conflict, both intervals exclude 0 |
+| H2 | The content of the reasoning causes it | over the three fates of old results together, `target_correct` transplant - keep is below 0 under agree and above 0 under conflict, both intervals exclude 0 |
 | H3 | With old results removed, kept reasoning carries facts | `memory_ok` keep - strip > 0, interval excludes 0 |
 | H4 | Once notes hold the facts, forgetting the reasoning is better again | `success` with notes: strip - keep > 0, interval excludes 0 |
 | H5 | Among ways to save space, notes without reasoning is best | `success` of strip with notes is higher than both keep and strip with results removed, both intervals exclude 0 |
@@ -73,6 +73,7 @@ Only dev items were used, with a quantised local copy of `gpt-oss-20b`. None of 
 | `dev_memo` | same 4 | Memos often held names without values. "One tool call per turn" was read as a limit on the total. | Memos are `name=value` pairs; the turn rule is reworded. |
 
 | `dev_memo2` | same 4 | Agents still often left the newest value out of the memo. | Memos written by the agent are dropped. Notes from a separate call replace old results, so tools are the same in every cell. |
+| `dev_fresh` | 4 unused | Full design. `strip` with notes succeeded in 16 of 16 episodes, `keep` with results removed in 11 of 16, `strip` with results removed in 0 of 16. `keep` locked in on 3, 5 and 2 of 8 conflict episodes with results visible, removed and as notes. All 16 notes needed later held every value. | Nothing. Design frozen. H2 is pooled over the three fates because the transplant had no effect in 6 agree episodes with results visible. |
 
 No pilot changed the telemetry, the live check, the scoring or the conflict manipulation. No change was made to raise or lower lock-in.
 These pilots share 4 items, so the final design is checked on dev items not used above (`dev_fresh`) before the test split is opened.

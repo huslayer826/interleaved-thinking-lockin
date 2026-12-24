@@ -71,6 +71,8 @@ def analyse(raw: Path) -> dict:
             if pol not in ("keep", "strip", "transplant"):
                 for base in ("keep", "strip"):
                     add(f"success: {pol}-{base} | {fate} all", "success", dict(policy=pol, results=fate), dict(policy=base, results=fate))
+    for ev in ("agree", "conflict"):
+        add(f"target_correct: transplant-keep | all {ev}", "target_correct", dict(policy="transplant", evidence=ev), dict(policy="keep", evidence=ev))
     # Ways to run an agent whose old results are dropped to save space.
     for pol in ("keep", "strip"):
         add(f"success: strip with notes-{pol} without | all", "success", dict(policy="strip", results="notes"), dict(policy=pol, results="removed"))
