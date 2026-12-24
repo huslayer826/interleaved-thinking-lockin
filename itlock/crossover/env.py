@@ -25,9 +25,9 @@ MEMO_RULE = (
 )
 CLEAR_NOTE = (
     " To save space, only the most recent tool result stays visible. "
-    "The content of every older tool result is removed."
+    "Older results are removed, so write down any value you will need later before you make the next call."
 )
-CLEARED = "[Old tool result content cleared]"
+CLEARED = "[This step is done. Its result was removed to save space.]"
 _MEMO_PROP = {"type": "string", "description": "Raw values from earlier tool results needed later. No guesses or conclusions."}
 
 
