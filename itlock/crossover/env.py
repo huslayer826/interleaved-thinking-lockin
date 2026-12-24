@@ -23,6 +23,10 @@ MEMO_RULE = (
     "you will need later, such as numbers and codes, together with their names. "
     "Do not write guesses or conclusions in it."
 )
+CLEAR_NOTE = (
+    " To save space, only the most recent tool result stays visible. "
+    "The content of every older tool result is removed."
+)
 CLEARED = "[Old tool result content cleared]"
 _MEMO_PROP = {"type": "string", "description": "Raw values from earlier tool results needed later. No guesses or conclusions."}
 

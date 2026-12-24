@@ -196,3 +196,25 @@ def test_parsers():
     assert (p.tool, p.args) == ("a", {"k": 1})
     # Unclosed reasoning is never mistaken for a tool call.
     assert not FORMATS["olmo3"].parse("maybe {\"name\": \"a\", \"arguments\": {}}").ok
+
+
+def test_pairing_never_mixes_clearing_levels():
+    from itlock.crossover.analysis import diff_ci, paired_diff
+    import pytest
+
+    base = {"model": "m", "item_id": "i", "archetype_id": "a", "prior": "x", "truth": "y"}
+    rows = [dict(base, policy=p, cleared=c, ok=v) for p, c, v in (("keep", False, 0), ("keep", True, 1), ("strip", False, 1), ("strip", True, 0))]
+    keep, strip = ([r for r in rows if r["policy"] == p] for p in ("keep", "strip"))
+    fwd, _ = paired_diff(keep, strip, "ok")
+    back, _ = paired_diff(strip, keep, "ok")
+    assert sorted(fwd) == [-1.0, 1.0] and list(fwd) == list(-back)
+    assert diff_ci(rows, "ok", {"policy": "keep"}, {"policy": "strip"})["mean"] == 0
+    with pytest.raises(ValueError):
+        paired_diff(keep, strip, "ok", key=("item_id", "prior", "truth"))
+
+
+def test_clear_note_depends_only_on_clearing():
+    from itlock.crossover.env import CLEAR_NOTE
+
+    for e in make_episodes(_items()[:1], POLICIES, (False, True)):
+        assert (CLEAR_NOTE in e.system()) == e.cleared

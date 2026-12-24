@@ -21,17 +21,24 @@ def cell(records: Iterable[Record], **where: Any) -> list[Record]:
     return [r for r in records if all(r[k] == v for k, v in where.items())]
 
 
-def paired_diff(a: list[Record], b: list[Record], metric: str) -> tuple[np.ndarray, list[str]]:
-    """Per-(item, prior, truth) difference a - b, with the archetype of each pair."""
-    key = lambda r: (r["item_id"], r["prior"], r["truth"])
-    bm = {key(r): r for r in b}
-    d, c = [], []
-    for r in a:
-        o = bm.get(key(r))
-        if o is not None:
-            d.append(float(r[metric]) - float(o[metric]))
-            c.append(r["archetype_id"])
-    return np.asarray(d), c
+PAIR_KEY = ("model", "item_id", "prior", "truth", "cleared")
+
+
+def paired_diff(a: list[Record], b: list[Record], metric: str, key: tuple[str, ...] = PAIR_KEY) -> tuple[np.ndarray, list[str]]:
+    """Per-episode difference a - b over matching `key`, with the archetype of each pair.
+
+    Raises when a key is not unique on either side, since that would pair unrelated episodes.
+    """
+    def index(rs: list[Record]) -> dict[tuple[Any, ...], Record]:
+        out = {tuple(r[k] for k in key): r for r in rs}
+        if len(out) != len(rs):
+            raise ValueError(f"{len(rs) - len(out)} records share a pairing key {key}")
+        return out
+
+    am, bm = index(a), index(b)
+    shared = [k for k in am if k in bm]
+    d = [float(am[k][metric]) - float(bm[k][metric]) for k in shared]
+    return np.asarray(d), [am[k]["archetype_id"] for k in shared]
 
 
 def cluster_ci(values: np.ndarray, clusters: list[str], n_boot: int = 10000, seed: int = 0) -> dict[str, float]:

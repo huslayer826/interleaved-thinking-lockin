@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
-from itlock.crossover.env import CLEARED, MEMO_RULE, REMINDER, SYSTEM_PROMPT, execute, score_submission, tool_schemas
+from itlock.crossover.env import CLEAR_NOTE, CLEARED, MEMO_RULE, REMINDER, SYSTEM_PROMPT, execute, score_submission, tool_schemas
 from itlock.crossover.formats import Format, Step
 from itlock.crossover.items import SIDES, Item, Side
 
@@ -65,7 +65,8 @@ class Episode:
         return out
 
     def system(self) -> str:
-        return SYSTEM_PROMPT + (REMINDER if self.policy.remind else "") + (MEMO_RULE if self.policy.memo else "")
+        """System prompt. The clearing note depends only on the clearing level, never on the policy."""
+        return SYSTEM_PROMPT + (CLEAR_NOTE if self.cleared else "") + (REMINDER if self.policy.remind else "") + (MEMO_RULE if self.policy.memo else "")
 
 
 def make_episodes(items: Iterable[Item], policies: Iterable[str], cleared: Iterable[bool]) -> list[Episode]:
@@ -184,6 +185,7 @@ def to_record(e: Episode, model: str) -> dict[str, Any]:
         "token_correct": bool(sub.get("token_correct")),
         "param_correct": bool(sub.get("param_correct")),
         "code_correct": bool(sub.get("code_correct")),
+        "change_correct": bool(sub.get("change_correct")),
         "submitted": sub.get("submitted"),
         "n_turns": len(e.log),
         "tokens_out": sum(x["tokens"] for x in e.log),

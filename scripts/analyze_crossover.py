@@ -64,7 +64,8 @@ def analyse(raw: Path) -> dict:
             for pol in pols:
                 if pol not in ("keep", "strip", "transplant"):
                     for base in ("keep", "strip"):
-                        add(f"success: {pol}-{base} | {tag} {ev}", "success", dict(policy=pol, cleared=clr, evidence=ev), dict(policy=base, cleared=clr, evidence=ev))
+                        for metric in ("success", "locked_in", "memory_ok"):
+                            add(f"{metric}: {pol}-{base} | {tag} {ev}", metric, dict(policy=pol, cleared=clr, evidence=ev), dict(policy=base, cleared=clr, evidence=ev))
             add(f"target_correct: transplant-keep | {tag} {ev}", "target_correct", dict(policy="transplant", cleared=clr, evidence=ev), dict(policy="keep", cleared=clr, evidence=ev))
         for metric in ("success", "memory_ok"):
             add(f"{metric}: keep-strip | {tag} all", metric, dict(policy="keep", cleared=clr), dict(policy="strip", cleared=clr))
