@@ -1,0 +1,39 @@
+\section{Setup}
+\label{sec:setup}
+
+\paragraph{Task.} Each item is a support ticket that names two suspect components, exactly one of which is the cause.
+The agent opens the incident, reads telemetry for the last 24 hours, looks up a change policy, runs a live check, and submits one fix.
+The fix needs the right component, a parameter computed from four numbers spread over the first three tool results, an approval code from the telemetry, and a revision token from the live check.
+The system prompt states that telemetry can lag and that the live check decides which component is the cause.
+There are 96 test items built from 48 suspect pairs in four domains: code, databases, web APIs and configuration.
+
+\paragraph{Evidence.} Telemetry points to one suspect, and the live check shows one suspect failing.
+We cross the two, so that they \emph{agree} in half of the episodes and \emph{conflict} in the other half.
+Every live-check text appears equally often in both halves.
+The text of the check therefore says nothing about whether it contradicts what came before, and only the agent's own history can make it a surprise.
+
+\paragraph{Visibility of old results.} In the \emph{visible} condition all tool results stay in the context.
+In the \emph{cleared} condition only the most recent one does, as in agent harnesses that remove old tool output to save space.
+The system prompt tells the agent so in the same words under every policy.
+
+\paragraph{Policies.} A policy decides what survives of the agent's earlier reasoning when the next turn is generated.
+\policy{Keep all} and \policy{Strip all} keep or remove all of it, and \policy{Keep last} keeps only the latest block.
+\policy{Keep + reminder} keeps everything and adds an instruction to trust new results over old reasoning.
+The two memo policies add a \texttt{memo} argument to every tool, in which the agent writes raw values it will need later, but no conclusions.
+\policy{Strip + memo} removes the reasoning and keeps the memos. \policy{Keep + memo} keeps both.
+
+\paragraph{Transplant.} To test whether the \emph{content} of the reasoning matters, rather than its presence, we rerun the final decision with the agent's reasoning replaced by the reasoning the same model wrote for the same ticket when telemetry pointed to the other suspect.
+All numbers and codes are the same in both versions, so the transplant changes the belief and leaves the facts alone.
+
+\paragraph{Scoring.} We score belief and memory separately.
+An episode is \emph{locked in} if the evidence conflicts and the agent submits the suspect that telemetry pointed to.
+\emph{Recall} is correct if both the computed parameter and the approval code are right.
+\emph{Success} requires every field.
+Episodes that end without a submission count as failures but never as lock-in, and we report their share.
+
+\paragraph{Models.} We use four open reasoning models from different developers: gpt-oss-20b \citep{openai2025gptoss}, Olmo-3-7B-Think \citep{olmo2025olmo3}, Nemotron-Nano-9B-v2 \citep{nvidia2025nemotron} and Phi-4-reasoning \citep{abdin2025phi4}.
+The first two run in their own chat templates, which keep earlier reasoning inside a tool loop. The templates of the other two drop it, so we assemble those prompts by hand from the models' own special tokens and mark the results as off-template.
+All models decode greedily in vLLM \citep{kwon2023vllm}.
+
+\paragraph{Statistics.} Effects are paired differences on the same item and evidence, with 95\% bootstrap intervals over the 48 suspect pairs.
+Hypotheses, thresholds and the order of runs were fixed before any test item was run (Appendix~\ref{app:prereg}).

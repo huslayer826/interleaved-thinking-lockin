@@ -1,0 +1,63 @@
+# Crossover study: design, predictions and decision rules
+
+Status: DRAFT. It takes effect at the commit that removes this line, before any test-split run.
+It replaces `docs/iclr2027_workshop_prereg.md`, whose five-turn benchmark leaked its labels and was withdrawn.
+
+## Question
+
+When should a tool-using agent keep its earlier reasoning, and when should it forget it?
+Reasoning from earlier turns can hold two things: a belief that may have gone stale, and facts that are still needed.
+We vary both needs independently.
+
+## Design
+
+Each item is one support ticket with two suspect components, solved in five tool calls.
+
+| Factor | Levels |
+|---|---|
+| Evidence | `agree`: telemetry and live check point to the same suspect. `conflict`: they point to different ones. |
+| Old tool results | `retained`, or `cleared` (only the latest result stays visible; every policy is told this in the same words) |
+| Policy | `keep`, `strip`, `last1`, `keep_remind`, `strip_memo`, `keep_memo` |
+
+- The system prompt says telemetry can lag and that the live check decides the cause. Choosing the telemetry suspect under conflict is therefore an error, not a judgement call.
+- Each live-check text is used equally often in `agree` and `conflict`, so the text itself carries no label.
+- Memo policies add a `memo` argument to every tool for raw values, not conclusions.
+- `transplant` replaces the agent's reasoning with the reasoning it wrote for the same ticket when telemetry pointed at the other suspect. Every number and code is the same, so only the belief changes.
+- Test split: 96 items from 48 suspect pairs in 4 domains, none shared with the dev split. Each policy has 192 episodes per context.
+- Decoding is greedy, up to 4,096 tokens per turn and 10 turns per episode.
+
+## Outcomes
+
+Belief and memory are scored separately.
+
+- `locked_in`: submitted the telemetry suspect under conflict.
+- `memory_ok`: the computed parameter and the approval code are both right.
+- `success`: every submitted field is right.
+- The share of episodes that submit, are cut off, make no call or run out of turns is reported for every cell. None of these is counted as lock-in. Where a policy submits less than 90% of episodes, lock-in is also reported among submitted episodes only.
+
+Effects are paired differences on the same item and evidence. Intervals are 95% bootstrap intervals over the 48 suspect pairs (10,000 resamples).
+
+## Predictions
+
+| | Prediction | Supported if |
+|---|---|---|
+| H1 | With old results visible, keeping reasoning causes lock-in under conflict | `locked_in` keep - strip > 0, interval excludes 0 |
+| H2 | The content of the reasoning causes it | with old results visible, `target_correct` transplant - keep is below 0 under agree and above 0 under conflict, both intervals exclude 0 |
+| H3 | With old results cleared, kept reasoning carries facts | `memory_ok` keep - strip > 0 in cleared contexts, interval excludes 0 |
+| H4 | Writing facts down and forgetting the reasoning beats both simple policies | mean `success` over the four contexts: strip_memo - keep > 0 and strip_memo - strip > 0, both intervals exclude 0 |
+
+Secondary, reported whatever they show: whether a reminder removes lock-in, whether `last1` is enough, and whether the
+surprise of the live check (its negative log-likelihood) separates conflict from agree.
+
+A claim is called general only if it holds in at least 3 of the 4 models. Otherwise it is reported per model.
+
+## Decision rule
+
+1. `gpt-oss-20b` runs first. **If H1 fails there, or the effect is under 5 points, the study stops as a lock-in paper** and is reported as a null. No other model is run to look for a positive.
+2. If H1 holds, `Olmo-3-7B-Think`, `Nemotron-Nano-9B-v2` and `Phi-4-reasoning` run with the same code, items and settings. All are reported.
+3. Nothing about items, prompts, scoring or policies changes after the first test-split run. A bug fix means rerunning every affected cell and saying so.
+
+## What was tuned, and on what
+
+Only dev items were used, with a quantised local copy of `gpt-oss-20b`. None of these numbers are reported as results.
+

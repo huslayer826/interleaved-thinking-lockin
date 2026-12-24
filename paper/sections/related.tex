@@ -1,0 +1,21 @@
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Keeping or dropping reasoning in agents.} Several studies compare agents with and without their earlier reasoning, and the sign of the effect varies.
+\citet{wisznia2026think} find that dropping it helps gpt-oss-20b on ScienceWorld and hurts on HotpotQA.
+\citet{wang2026forget} show that deletion is safer once an agent has written its state into its actions or files.
+\citet{preserve2026} and \citet{minimax2026m2} report that keeping reasoning helps tool use.
+These studies compare whole tasks, in which stale beliefs and needed facts vary together.
+We vary the two separately on the same items, which lets us say which of them decides the sign.
+
+\paragraph{Stale reasoning against new evidence.} \citet{li2026conflict} pair fixed evidence with reasoning traces that contradict it in question answering, and find that models often continue the trace.
+\citet{zhang2026trace} study the same tension in visual reasoning, where the trace is also the only memory of earlier frames.
+\citet{rlvr2026} report agents that hold on to beliefs after failed actions.
+We add tool use, a matched condition in which the evidence agrees, and control over whether the original evidence is still in view.
+Related effects appear when models anchor on their own early answers \citep{laban2025lost} or fail to correct themselves \citep{huang2023selfcorrect}.
+
+\paragraph{Faithfulness.} Written reasoning does not always reflect what drives an answer \citep{turpin2023unfaithful,lanham2023faithfulness,chen2025reasoning}.
+The transplant test asks the converse question: whether reasoning that stays in the context changes later decisions.
+
+\paragraph{Context management.} Other work learns or schedules what to remove from the context, including tool results \citep{kariyappa2026sidequest}, reasoning blocks \citep{kontonis2026memento} and dialogue turns \citep{ho2026ac3}, or trains models to separate computation from memory \citep{ding2026commitment}.
+Our memo policy needs no training. It is a probe of what is worth keeping rather than a compression method.
