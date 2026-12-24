@@ -25,6 +25,7 @@ Each item is one support ticket with two suspect components, solved in five tool
 - Notes are written by the same model in a separate call that sees the task and one tool result, never the agent's reasoning.
 - `transplant` replaces the agent's reasoning with the reasoning it wrote for the same ticket when telemetry pointed at the other suspect. Every number and code is the same, so only the belief changes.
 - Test split: 96 items from 48 suspect pairs in 4 domains, none shared with the dev split. Each cell has 192 episodes.
+- SHA-256 over every string in the test split: `85a643648120923fe6f1936eb2c8b3029a4da79ef77d7684f8564e114bf20289`.
 - Decoding is greedy, up to 4,096 tokens per turn and 10 turns per episode.
 
 ## Outcomes
