@@ -61,3 +61,12 @@ A claim is called general only if it holds in at least 3 of the 4 models. Otherw
 
 Only dev items were used, with a quantised local copy of `gpt-oss-20b`. None of these numbers are reported as results.
 
+| Pilot | Dev items | What it showed | What changed for every policy |
+|---|---|---|---|
+| `dev_smoke` | 4 | Results visible: `keep` locked in on 4 of 8 conflict episodes, `strip` on 0 of 8. Results cleared: no policy ever recalled the facts. | The agent is told that older results are removed. |
+| `dev_note` | same 4 | Agents repeated steps because the placeholder looked like a failed call. | The placeholder says the step is done; agents are told to write down values they need. |
+| `dev_note2` | same 4 | Results cleared: `keep` succeeded in 12 of 16 episodes, `strip` in 0 of 16. `strip_memo` lost track of its memos. | Saved memos are shown with each new result. |
+| `dev_memo` | same 4 | Memos often held names without values. "One tool call per turn" was read as a limit on the total. | Memos are `name=value` pairs; the turn rule is reworded. |
+
+No pilot changed the telemetry, the live check, the scoring or the conflict manipulation. No change was made to raise or lower lock-in.
+Because the first pilots share 4 items, the final wording is checked on dev items not used above before the test split is opened.
