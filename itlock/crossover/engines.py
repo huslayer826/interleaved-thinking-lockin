@@ -75,14 +75,12 @@ class MLXEngine:
         from mlx_lm import load
 
         self.model, self.tok = load(self.REPOS[self.spec.key])
+        if self.spec.family == "gpt_oss":
+            self.tok.add_eos_token("<|call|>")  # a tool call ends the turn, as in vLLM
 
     def generate(self, prompts: list[str], max_tokens: int) -> list[tuple[str, str, int]]:
         from mlx_lm import batch_generate
 
         ids = [self.tok.encode(p, add_special_tokens=False) for p in prompts]
-        res = batch_generate(self.model, self.tok, ids, max_tokens=max_tokens, completion_batch_size=int(os.environ.get("MLX_BATCH", "16")))
-        out = []
-        for text in res.texts:
-            n = len(self.tok.encode(text, add_special_tokens=False))
-            out.append((text, "length" if n >= max_tokens - 2 else "stop", n))
-        return out
+        res = batch_generate(self.model, self.tok, ids, max_tokens=max_tokens, return_token_ids=True, completion_batch_size=int(os.environ.get("MLX_BATCH", "16")))
+        return [(t, "length" if len(i) >= max_tokens else "stop", len(i)) for t, i in zip(res.texts, res.token_ids)]
