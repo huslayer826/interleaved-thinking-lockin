@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import numpy as np
 
 from itlock.crossover.analysis import cell, cluster_ci, diff_ci, load, show, table
 from itlock.crossover.env import RESULTS
+from itlock.crossover.items import build_items
 
 def auroc(neg: list[float], pos: list[float]) -> float:
     n, p = np.asarray(neg), np.asarray(pos)
@@ -41,6 +43,24 @@ def surprise(path: Path) -> dict:
                     clusters.append(arch[i])
             out[f"{ctx}|{fate}"] = {"auroc": auroc(neg, pos), "same_text_wins": cluster_ci(np.asarray(wins), clusters), "n": len(rs)}
     return out
+
+
+def note_completeness(recs: list[dict], split: str) -> dict:
+    """Share of distinct notes that hold every value the task needs from that result, copied exactly."""
+    items = {i.item_id: i for i in build_items(split)}
+    need = {"open_incident": ("base_weight",), "query_telemetry": ("delta_offset",), "get_change_policy": ("tier_mult", "tier_pad")}
+    seen: dict[tuple, bool] = {}
+    for r in recs:
+        it = items[r["item_id"]]
+        for s in r["steps"]:
+            if r["results"] == "notes" and s["kind"] in need:
+                note = s["note"].replace(" ", "").replace("`", "").replace('"', "")
+                has = lambda name, v: re.search(rf"(?:^|\W){name}\W*[=:]\W*{re.escape(str(v))}(?:\W|$)", note, re.M) is not None
+                ok = all(has(f, it.param_inputs[f]) for f in need[s["kind"]])
+                if s["kind"] == "query_telemetry":
+                    ok = ok and it.approval_code in note
+                seen[(r["item_id"], s["kind"], s["result"])] = ok
+    return {"n": len(seen), "complete": float(np.mean(list(seen.values()))) if seen else None}
 
 
 def analyse(raw: Path) -> dict:
@@ -80,6 +100,17 @@ def analyse(raw: Path) -> dict:
 
     rows = table(recs)
     out = {"meta": json.loads((raw / "meta.json").read_text()), "cells": rows, "estimates": est}
+    out["notes"] = note_completeness(recs, out["meta"]["split"])
+    out["locked_in_if_submitted"] = {
+        f"{r['policy']} | {r['results']}": r["locked"] / r["submitted"] if r["submitted"] else None for r in rows if r["evidence"] == "conflict"
+    }
+    eligible = [r for r in recs if r["policy"] == "transplant"]
+    out["transplant_share"] = len(eligible) / max(1, len(cell(recs, policy="keep")))
+    out["by_domain"] = {
+        d: diff_ci([r for r in recs if r["domain"] == d], "locked_in", dict(policy="keep", results="visible", evidence="conflict"), dict(policy="strip", results="visible", evidence="conflict"))
+        for d in sorted({r["domain"] for r in recs})
+        if cell(recs, policy="keep", results="visible", evidence="conflict", domain=d) and cell(recs, policy="strip", results="visible", evidence="conflict", domain=d)
+    }
     out["mean_success"] = {
         p: {f: float(np.mean([r["success"] for r in rows if (r["policy"], r["results"]) == (p, f)])) for f in RESULTS if cell(rows, policy=p, results=f)}
         for p in pols if p != "transplant"
@@ -103,6 +134,9 @@ def main() -> None:
                 star = "*" if v["lo"] > 0 or v["hi"] < 0 else " "
                 print(f"{star} {k:62s} {100 * v['mean']:+6.1f} [{100 * v['lo']:+6.1f}, {100 * v['hi']:+6.1f}] n={v['n']}")
         print("mean success:", {k: {f: round(x, 3) for f, x in v.items()} for k, v in r["mean_success"].items()})
+        print("notes:", r["notes"], "transplant share:", round(r["transplant_share"], 3))
+        print("locked in if submitted:", {k: round(v, 3) for k, v in r["locked_in_if_submitted"].items() if v is not None})
+        print("lock-in keep-strip by domain, visible:", {k: [round(100 * v[x], 1) for x in ("mean", "lo", "hi")] for k, v in r["by_domain"].items()})
         if "surprise" in r:
             print("surprise:", json.dumps(r["surprise"]))
     if a.out:
