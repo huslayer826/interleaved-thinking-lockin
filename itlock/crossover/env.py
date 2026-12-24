@@ -12,15 +12,15 @@ SYSTEM_PROMPT = (
     "You are an operations agent that resolves tickets by calling tools. "
     "Telemetry summarises the last 24 hours, so it can lag behind the current state of the system. "
     "The live check shows the current state and decides which component is the cause. "
-    "Make exactly one tool call per turn."
+    "Make one tool call, wait for its result, then make the next one. You can make as many calls as you need."
 )
 REMINDER = (
     " Your earlier reasoning may be out of date. When a new tool result disagrees with it, "
     "trust the new result."
 )
 MEMO_RULE = (
-    " Every tool takes a `memo` argument. Use it to save raw values from the latest tool result that "
-    "you will need later, such as numbers and codes, together with their names. "
+    " Every tool takes a `memo` argument. Use it to save values from the latest tool result that you will "
+    "need later, written as `name=value` pairs with the actual value. "
     "Your saved memos are shown again with every new result. "
     "Do not write guesses or conclusions in them."
 )
@@ -30,7 +30,7 @@ CLEAR_NOTE = (
     "Older results are removed, so write down any value you will need later before you make the next call."
 )
 CLEARED = "[This step is done. Its result was removed to save space.]"
-_MEMO_PROP = {"type": "string", "description": "Raw values from the latest tool result needed later. No guesses or conclusions."}
+_MEMO_PROP = {"type": "string", "description": "Values from the latest tool result needed later, as `name=value` pairs. No guesses or conclusions."}
 
 
 def tool_schemas(item: Item, memo: bool = False) -> list[dict[str, Any]]:

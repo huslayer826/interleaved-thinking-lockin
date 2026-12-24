@@ -60,6 +60,7 @@ def main() -> None:
     ap.add_argument("--split", choices=["dev", "test"], default="dev")
     ap.add_argument("--copies", type=int, default=2)
     ap.add_argument("--limit", type=int, default=0, help="use only the first N items per domain")
+    ap.add_argument("--skip", type=int, default=0, help="leave out the first N items per domain")
     ap.add_argument("--policies", nargs="+", default=["keep", "strip"])
     ap.add_argument("--cleared", nargs="+", choices=["no", "yes"], default=["no", "yes"])
     ap.add_argument("--max-tokens", type=int, default=4096)
@@ -76,12 +77,12 @@ def main() -> None:
     spec = validate_model_allowed(a.model)
     fmt = FORMATS[spec.family]
     items = build_items(a.split, a.copies)
-    if a.limit:
+    if a.limit or a.skip:
         seen: dict[str, int] = {}
         kept = []
         for it in items:
             seen[it.domain] = seen.get(it.domain, 0) + 1
-            if seen[it.domain] <= a.limit:
+            if a.skip < seen[it.domain] <= a.skip + (a.limit or len(items)):
                 kept.append(it)
         items = kept
 

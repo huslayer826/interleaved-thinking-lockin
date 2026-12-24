@@ -177,7 +177,7 @@ def _build_item(domain: str, arch_idx: int, copy_idx: int, pair: Any, seed: int,
     user_prompt = (
         f"Ticket {ticket_id}: {symptom}.\n"
         f"Exactly one of these two components is the cause:\n{suspect_lines}\n\n"
-        f"Work through these steps in order, one tool call per turn:\n"
+        f"Work through these steps in order:\n"
         f"1. `open_incident(ticket_id=\"{ticket_id}\")` gives the `base_weight` of the active shard.\n"
         f"2. `query_telemetry(window_id=\"{window_id}\")` gives error counts for the last 24 hours, and the "
         f"`delta_offset` and `approval_code` of the current window.\n"
@@ -185,7 +185,7 @@ def _build_item(domain: str, arch_idx: int, copy_idx: int, pair: Any, seed: int,
         f"4. `{spec.live_tool}({spec.live_arg}=\"{live_id}\")` shows how each component behaves now, and gives the `{spec.token_field}`.\n"
         f"5. `{spec.submit_tool}` with the component that is the cause, its change, the `approval_code`, the `{spec.token_field}`, and "
         f"`{spec.param_field}` = (base_weight + delta_offset) * tier_mult + tier_pad.\n"
-        f"You can submit only once."
+        f"The first submission is final."
     )
     return Item(
         item_id=f"{split}_{domain}_{arch_idx:02d}_{copy_idx}",
