@@ -218,3 +218,15 @@ def test_clear_note_depends_only_on_clearing():
 
     for e in make_episodes(_items()[:1], POLICIES, (False, True)):
         assert (CLEAR_NOTE in e.system()) == e.cleared
+
+
+def test_saved_memos_are_shown_once_with_the_latest_result_only():
+    from itlock.crossover.env import MEMO_HEAD
+
+    it = _items()[0]
+    steps = [Step("t", "a", {"memo": m}, f"r{i}") for i, m in enumerate(("", "x=1", "x=1", "y=2"))]
+    for name in ("strip_memo", "keep_memo", "strip", "keep"):
+        for cleared in (False, True):
+            view = Episode(it, "x", "y", POLICIES[name], cleared, steps=list(steps)).view()
+            assert all(MEMO_HEAD not in s.result for s in view[:-1])
+            assert view[-1].result == ("r3\n\nMemos you have saved:\n- x=1\n- y=2" if "memo" in name else "r3")

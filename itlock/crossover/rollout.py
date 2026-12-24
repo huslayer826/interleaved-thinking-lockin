@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
-from itlock.crossover.env import CLEAR_NOTE, CLEARED, MEMO_RULE, REMINDER, SYSTEM_PROMPT, execute, score_submission, tool_schemas
+from itlock.crossover.env import CLEAR_NOTE, CLEARED, MEMO_HEAD, MEMO_RULE, REMINDER, SYSTEM_PROMPT, execute, score_submission, tool_schemas
 from itlock.crossover.formats import Format, Step
 from itlock.crossover.items import SIDES, Item, Side
 
@@ -61,8 +61,16 @@ class Episode:
         for i, s in enumerate(self.steps):
             keep = self.policy.keep == "all" or (self.policy.keep == "last" and i == n - 1)
             result = CLEARED if self.cleared and i < n - 1 else s.result
+            if self.policy.memo and i == n - 1:
+                result += self.saved_memos()
             out.append(Step(s.think if keep else "", s.tool, s.args, result, s.kind))
         return out
+
+    def saved_memos(self) -> str:
+        """Every memo the agent has written so far, in order and without repeats."""
+        memos = [str(s.args.get("memo", "")).strip() for s in self.steps]
+        lines = [f"- {m}" for m in dict.fromkeys(memos) if m]
+        return "\n\n" + "\n".join([MEMO_HEAD, *lines]) if lines else ""
 
     def system(self) -> str:
         """System prompt. The clearing note depends only on the clearing level, never on the policy."""

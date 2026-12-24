@@ -19,16 +19,18 @@ REMINDER = (
     "trust the new result."
 )
 MEMO_RULE = (
-    " Every tool takes a `memo` argument. Use it to write down the raw values from tool results that "
+    " Every tool takes a `memo` argument. Use it to save raw values from the latest tool result that "
     "you will need later, such as numbers and codes, together with their names. "
-    "Do not write guesses or conclusions in it."
+    "Your saved memos are shown again with every new result. "
+    "Do not write guesses or conclusions in them."
 )
+MEMO_HEAD = "Memos you have saved:"
 CLEAR_NOTE = (
     " To save space, only the most recent tool result stays visible. "
     "Older results are removed, so write down any value you will need later before you make the next call."
 )
 CLEARED = "[This step is done. Its result was removed to save space.]"
-_MEMO_PROP = {"type": "string", "description": "Raw values from earlier tool results needed later. No guesses or conclusions."}
+_MEMO_PROP = {"type": "string", "description": "Raw values from the latest tool result needed later. No guesses or conclusions."}
 
 
 def tool_schemas(item: Item, memo: bool = False) -> list[dict[str, Any]]:
