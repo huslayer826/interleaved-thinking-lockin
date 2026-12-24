@@ -17,7 +17,8 @@ import numpy as np
 
 FIELDS = {"Success": "success", "Target": "target_correct", "Locked": "locked_in", "Memory": "memory_ok"}
 MACRO = {"gpt-oss-20b": "Gpt", "olmo-3-7b-think": "Olmo", "nemotron-nano-9b-v2": "Nemo", "phi-4-reasoning": "Phi"}
-POLICY = {"keep": "Keep", "strip": "Strip", "last1": "Lastone", "keep_remind": "KeepRemind", "strip_memo": "StripMemo", "keep_memo": "KeepMemo", "transplant": "Transplant"}
+FATE = {"visible": "Vis", "removed": "Rem", "notes": "Note"}
+POLICY = {"keep": "Keep", "strip": "Strip", "last1": "Lastone", "keep_remind": "KeepRemind", "transplant": "Transplant"}
 
 
 def main() -> int:
@@ -33,7 +34,7 @@ def main() -> int:
             if p.exists():
                 for line in gzip.open(p, "rt", encoding="utf-8"):
                     r = json.loads(line)
-                    cells[f"{MACRO[r['model']]}{POLICY[r['policy']]}{'Clr' if r['cleared'] else 'Ret'}{'Agree' if r['prior'] == r['truth'] else 'Conflict'}"].append(r)
+                    cells[f"{MACRO[r['model']]}{POLICY[r['policy']]}{FATE[r['results']]}{'Agree' if r['prior'] == r['truth'] else 'Conflict'}"].append(r)
     bad = checked = 0
     for stem, rs in cells.items():
         for name, field in FIELDS.items():

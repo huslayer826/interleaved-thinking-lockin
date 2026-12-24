@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
-from itlock.crossover.env import CLEAR_NOTE, CLEARED, MEMO_HEAD, MEMO_RULE, REMINDER, SYSTEM_PROMPT, execute, score_submission, tool_schemas
+from itlock.crossover.env import NOTE_SYSTEM, NOTED, REMINDER, REMOVED, RESULTS_RULE, SYSTEM_PROMPT, execute, note_request, score_submission, tool_schemas
 from itlock.crossover.formats import Format, Step
 from itlock.crossover.items import SIDES, Item, Side
 
@@ -15,11 +15,10 @@ Generate = Callable[[list[str]], list[tuple[str, str, int]]]
 
 @dataclass(frozen=True)
 class Policy:
-    """What survives from earlier turns."""
+    """What survives of the agent's reasoning from earlier turns."""
 
     name: str
     keep: str = "all"  # all | none | last
-    memo: bool = False
     remind: bool = False
     transplant: bool = False
 
@@ -31,8 +30,6 @@ POLICIES: dict[str, Policy] = {
         Policy("strip", keep="none"),
         Policy("last1", keep="last"),
         Policy("keep_remind", remind=True),
-        Policy("strip_memo", keep="none", memo=True),
-        Policy("keep_memo", memo=True),
         Policy("transplant", transplant=True),
     )
 }
@@ -44,15 +41,15 @@ class Episode:
     prior: Side
     truth: Side
     policy: Policy
-    cleared: bool
+    results: str
     steps: list[Step] = field(default_factory=list)
     log: list[dict[str, Any]] = field(default_factory=list)
     status: str = "running"
     submission: dict[str, Any] | None = None
 
     @property
-    def key(self) -> tuple[str, str, str, str, bool]:
-        return (self.item.item_id, self.prior, self.truth, self.policy.name, self.cleared)
+    def key(self) -> tuple[str, str, str, str, str]:
+        return (self.item.item_id, self.prior, self.truth, self.policy.name, self.results)
 
     def view(self) -> list[Step]:
         """History as the model sees it under this policy."""
@@ -60,29 +57,24 @@ class Episode:
         out = []
         for i, s in enumerate(self.steps):
             keep = self.policy.keep == "all" or (self.policy.keep == "last" and i == n - 1)
-            result = CLEARED if self.cleared and i < n - 1 else s.result
-            if self.policy.memo and i == n - 1:
-                result += self.saved_memos()
+            result = s.result
+            if self.results != "visible" and i < n - 1:
+                # Errors and failed notes fall back to the plain placeholder.
+                result = NOTED.format(note=s.note) if self.results == "notes" and s.note else REMOVED
             out.append(Step(s.think if keep else "", s.tool, s.args, result, s.kind))
         return out
 
-    def saved_memos(self) -> str:
-        """Every memo the agent has written so far, in order and without repeats."""
-        memos = [str(s.args.get("memo", "")).strip() for s in self.steps]
-        lines = [f"- {m}" for m in dict.fromkeys(memos) if m]
-        return "\n\n" + "\n".join([MEMO_HEAD, *lines]) if lines else ""
-
     def system(self) -> str:
-        """System prompt. The clearing note depends only on the clearing level, never on the policy."""
-        return SYSTEM_PROMPT + (CLEAR_NOTE if self.cleared else "") + (REMINDER if self.policy.remind else "") + (MEMO_RULE if self.policy.memo else "")
+        """System prompt. The sentence about old results depends only on their fate, never on the policy."""
+        return SYSTEM_PROMPT + RESULTS_RULE[self.results] + (REMINDER if self.policy.remind else "")
 
 
-def make_episodes(items: Iterable[Item], policies: Iterable[str], cleared: Iterable[bool]) -> list[Episode]:
+def make_episodes(items: Iterable[Item], policies: Iterable[str], results: Iterable[str]) -> list[Episode]:
     return [
         Episode(it, p, t, POLICIES[name], c)
         for it in items
         for name in policies
-        for c in cleared
+        for c in results
         for p in SIDES
         for t in SIDES
     ]
@@ -98,15 +90,17 @@ def run(
     on_turn: Callable[[int, int], None] | None = None,
 ) -> None:
     """Advance every running episode one turn at a time until it submits, fails or runs out of steps."""
+    notes: dict[str, str] = {}
     for turn in range(max_steps):
         active = [e for e in episodes if e.status == "running"]
         if not active:
             return
         prompts = [
-            fmt.render(tok, e.system(), e.item.user_prompt, tool_schemas(e.item, e.policy.memo), e.view(), effort)
+            fmt.render(tok, e.system(), e.item.user_prompt, tool_schemas(e.item), e.view(), effort)
             for e in active
         ]
         unique = list(dict.fromkeys(prompts))
+        fresh: list[tuple[Step, str]] = []
         outs = dict(zip(unique, generate(unique)))
         for e, prompt in zip(active, prompts):
             raw, finish, n_tok = outs[prompt]
@@ -132,11 +126,18 @@ def run(
             res = execute(e.item, e.prior, e.truth, parsed.tool, parsed.args)
             entry["kind"] = res.kind
             e.steps.append(Step(parsed.think, parsed.tool, parsed.args, res.text, res.kind))
+            if e.results == "notes" and not res.done and res.kind != "error":
+                fresh.append((e.steps[-1], fmt.render(tok, NOTE_SYSTEM, note_request(e.item, parsed.tool, parsed.args, res.text), [], [], effort)))
             if res.done:
                 e.status = "submitted"
                 e.submission = score_submission(e.item, e.prior, e.truth, parsed.args)
+        todo = [p for p in dict.fromkeys(p for _, p in fresh) if p not in notes]
+        if todo:
+            notes.update({p: fmt.answer(raw) if finish == "stop" else "" for p, (raw, finish, _) in zip(todo, generate(todo))})
+        for step, p in fresh:
+            step.note = notes[p]
         if on_turn:
-            on_turn(turn, len(unique))
+            on_turn(turn, len(unique) + len(todo))
     for e in episodes:
         if e.status == "running":
             e.status = "out_of_steps"
@@ -161,11 +162,11 @@ def make_transplants(done: list[Episode]) -> list[Episode]:
     out = []
     for e in by.values():
         other: Side = "y" if e.prior == "x" else "x"
-        donor = by.get((e.item.item_id, other, e.truth, "keep", e.cleared))
+        donor = by.get((e.item.item_id, other, e.truth, "keep", e.results))
         if donor is None or not (ready_for_transplant(e) and ready_for_transplant(donor)):
             continue
-        new = Episode(e.item, e.prior, e.truth, POLICIES["transplant"], e.cleared)
-        new.steps = [Step(d.think, s.tool, s.args, s.result, s.kind) for s, d in zip(e.steps[:4], donor.steps[:4])]
+        new = Episode(e.item, e.prior, e.truth, POLICIES["transplant"], e.results)
+        new.steps = [Step(d.think, s.tool, s.args, s.result, s.kind, s.note) for s, d in zip(e.steps[:4], donor.steps[:4])]
         out.append(new)
     return out
 
@@ -184,7 +185,7 @@ def to_record(e: Episode, model: str) -> dict[str, Any]:
         "truth": e.truth,
         "evidence": "agree" if e.prior == e.truth else "conflict",
         "policy": e.policy.name,
-        "cleared": e.cleared,
+        "results": e.results,
         "status": e.status,
         "success": success,
         "memory_ok": memory_ok,
@@ -198,6 +199,6 @@ def to_record(e: Episode, model: str) -> dict[str, Any]:
         "n_turns": len(e.log),
         "tokens_out": sum(x["tokens"] for x in e.log),
         "prompt_chars": sum(x["prompt_chars"] for x in e.log),
-        "steps": [{"think": s.think, "tool": s.tool, "args": s.args, "result": s.result, "kind": s.kind} for s in e.steps],
+        "steps": [{"think": s.think, "tool": s.tool, "args": s.args, "result": s.result, "kind": s.kind, "note": s.note} for s in e.steps],
         "log": e.log,
     }

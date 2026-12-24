@@ -18,35 +18,49 @@ REMINDER = (
     " Your earlier reasoning may be out of date. When a new tool result disagrees with it, "
     "trust the new result."
 )
-MEMO_RULE = (
-    " Every tool takes a `memo` argument. Use it to save values from the latest tool result that you will "
-    "need later, written as `name=value` pairs with the actual value. "
-    "Your saved memos are shown again with every new result. "
-    "Do not write guesses or conclusions in them."
+# What happens to every tool result except the latest one. The agent is told, in the same words under every policy.
+RESULTS = ("visible", "removed", "notes")
+RESULTS_RULE = {
+    "visible": "",
+    "removed": (
+        " To save space, only the most recent tool result stays visible. "
+        "Older results are removed, so write down any value you will need later before you make the next call."
+    ),
+    "notes": (
+        " To save space, only the most recent tool result stays visible. "
+        "Older results are replaced by short notes of their values."
+    ),
+}
+REMOVED = "[This step is done. Its result was removed to save space.]"
+NOTED = "[This step is done. Its result was replaced by these notes.]\n{note}"
+
+# Notes come from a separate call that sees the task and one result, never the agent's reasoning.
+NOTE_SYSTEM = (
+    "You keep notes for an operations agent. You see its task and one tool result. "
+    "That result is about to be removed from the agent's context."
 )
-MEMO_HEAD = "Memos you have saved:"
-CLEAR_NOTE = (
-    " To save space, only the most recent tool result stays visible. "
-    "Older results are removed, so write down any value you will need later before you make the next call."
-)
-CLEARED = "[This step is done. Its result was removed to save space.]"
-_MEMO_PROP = {"type": "string", "description": "Values from the latest tool result needed later, as `name=value` pairs. No guesses or conclusions."}
 
 
-def tool_schemas(item: Item, memo: bool = False) -> list[dict[str, Any]]:
+def note_request(item: Item, tool: str, args: dict[str, Any], result: str) -> str:
+    call = ", ".join(f"{k}={json.dumps(v)}" for k, v in args.items())
+    return (
+        f"The agent's task:\n{item.user_prompt}\n\nTool call: {tool}({call})\nResult:\n{result}\n\n"
+        "Write down the values in this result that the task needs later, one `name=value` per line. "
+        "Copy the values exactly. Do not calculate, guess or draw conclusions."
+    )
+
+
+def tool_schemas(item: Item) -> list[dict[str, Any]]:
     """OpenAI-style tool schemas for the item's domain."""
     s = item.spec
 
     def fn(name: str, desc: str, props: dict[str, Any]) -> dict[str, Any]:
-        p = dict(props)
-        if memo:
-            p["memo"] = _MEMO_PROP
         return {
             "type": "function",
             "function": {
                 "name": name,
                 "description": desc,
-                "parameters": {"type": "object", "properties": p, "required": list(p)},
+                "parameters": {"type": "object", "properties": props, "required": list(props)},
             },
         }
 

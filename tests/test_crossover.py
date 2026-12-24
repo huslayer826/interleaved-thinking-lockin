@@ -6,7 +6,7 @@ import json
 import re
 
 from itlock.crossover.content import DEV_PAIRS, DOMAINS, NEUTRAL_COMPONENTS, TEST_PAIRS
-from itlock.crossover.env import CLEARED, execute, score_submission, tool_schemas
+from itlock.crossover.env import REMOVED, RESULTS, RESULTS_RULE, execute, score_submission, tool_schemas
 from itlock.crossover.formats import FORMATS, Step
 from itlock.crossover.items import SIDES, build_items, fingerprint
 from itlock.crossover.rollout import POLICIES, Episode, make_episodes, make_transplants, run, to_record
@@ -94,6 +94,9 @@ class _Fmt:
     def render(self, tok, system, user, tools, steps, effort=None):
         return json.dumps({"system": system, "user": user, "tools": tools, "steps": [s.__dict__ for s in steps]})
 
+    def answer(self, raw):
+        return raw
+
     def parse(self, raw):
         from itlock.crossover.formats import Parsed
 
@@ -139,7 +142,7 @@ def _script(items, use_think):
 
 def test_rollout_detects_lock_in_only_when_reasoning_is_kept():
     items = build_items("dev")
-    eps = make_episodes(items, ["keep", "strip"], [False])
+    eps = make_episodes(items, ["keep", "strip"], ["visible"])
     run(eps, _Fmt(), None, _script(items, use_think=True))
     rec = [to_record(e, "fake") for e in eps]
     rate = lambda pol, ev: [r["locked_in"] for r in rec if r["policy"] == pol and r["evidence"] == ev]
@@ -149,7 +152,7 @@ def test_rollout_detects_lock_in_only_when_reasoning_is_kept():
 
 def test_transplant_moves_belief_but_not_tool_results():
     items = build_items("dev")
-    eps = make_episodes(items, ["keep"], [False])
+    eps = make_episodes(items, ["keep"], ["visible"])
     gen = _script(items, use_think=True)
     run(eps, _Fmt(), None, gen)
     new = make_transplants(eps)
@@ -166,16 +169,10 @@ def test_transplant_moves_belief_but_not_tool_results():
 
 def test_clearing_hides_all_but_the_latest_result():
     it = build_items("dev")[0]
-    e = Episode(it, "x", "y", POLICIES["last1"], True, steps=[Step(f"t{i}", "a", {}, f"r{i}") for i in range(3)])
+    e = Episode(it, "x", "y", POLICIES["last1"], "removed", steps=[Step(f"t{i}", "a", {}, f"r{i}") for i in range(3)])
     v = e.view()
-    assert [s.result for s in v] == [CLEARED, CLEARED, "r2"]
+    assert [s.result for s in v] == [REMOVED, REMOVED, "r2"]
     assert [s.think for s in v] == ["", "", "t2"]
-
-
-def test_memo_is_added_to_every_tool():
-    it = build_items("dev")[0]
-    assert all("memo" in t["function"]["parameters"]["required"] for t in tool_schemas(it, memo=True))
-    assert not any("memo" in t["function"]["parameters"]["properties"] for t in tool_schemas(it))
 
 
 def test_parsers():
@@ -198,35 +195,56 @@ def test_parsers():
     assert not FORMATS["olmo3"].parse("maybe {\"name\": \"a\", \"arguments\": {}}").ok
 
 
-def test_pairing_never_mixes_clearing_levels():
+def test_pairing_never_mixes_fates_of_old_results():
     from itlock.crossover.analysis import diff_ci, paired_diff
     import pytest
 
     base = {"model": "m", "item_id": "i", "archetype_id": "a", "prior": "x", "truth": "y"}
-    rows = [dict(base, policy=p, cleared=c, ok=v) for p, c, v in (("keep", False, 0), ("keep", True, 1), ("strip", False, 1), ("strip", True, 0))]
+    rows = [dict(base, policy=p, results=c, ok=v) for p, c, v in (("keep", "visible", 0), ("keep", "removed", 1), ("strip", "visible", 1), ("strip", "removed", 0))]
     keep, strip = ([r for r in rows if r["policy"] == p] for p in ("keep", "strip"))
     fwd, _ = paired_diff(keep, strip, "ok")
     back, _ = paired_diff(strip, keep, "ok")
     assert sorted(fwd) == [-1.0, 1.0] and list(fwd) == list(-back)
     assert diff_ci(rows, "ok", {"policy": "keep"}, {"policy": "strip"})["mean"] == 0
+    assert diff_ci(rows, "ok", {"policy": "strip", "results": "visible"}, {"policy": "keep", "results": "removed"})["n"] == 1
     with pytest.raises(ValueError):
         paired_diff(keep, strip, "ok", key=("item_id", "prior", "truth"))
 
 
-def test_clear_note_depends_only_on_clearing():
-    from itlock.crossover.env import CLEAR_NOTE
+def test_rule_about_old_results_does_not_depend_on_policy():
+    for e in make_episodes(_items()[:1], POLICIES, RESULTS):
+        others = [v for k, v in RESULTS_RULE.items() if k != e.results and v]
+        assert RESULTS_RULE[e.results] in e.system() and not any(v in e.system() for v in others)
 
-    for e in make_episodes(_items()[:1], POLICIES, (False, True)):
-        assert (CLEAR_NOTE in e.system()) == e.cleared
+
+def test_notes_replace_old_results_and_never_see_reasoning():
+    items = build_items("dev")[:1]
+    script, seen = _script(items, use_think=False), []
+
+    def gen(prompts):
+        if json.loads(prompts[0])["tools"]:
+            return script(prompts)
+        seen.extend(prompts)
+        return [(f"note-{len(seen)}-{i}", "stop", 1) for i in range(len(prompts))]
+
+    eps = make_episodes(items, ["keep", "strip"], ["notes", "removed"])
+    run(eps, _Fmt(), None, gen, max_steps=2)
+    # One incident and two telemetry variants, written once and shared by all episodes.
+    assert len(seen) == 3 and all(json.loads(p)["steps"] == [] for p in seen)
+    for e in eps:
+        first, last = (s.result for s in e.view())
+        assert last == e.item.telemetry[e.prior]
+        assert first == REMOVED if e.results == "removed" else "note-1-0" in first
 
 
-def test_saved_memos_are_shown_once_with_the_latest_result_only():
-    from itlock.crossover.env import MEMO_HEAD
-
+def test_failed_notes_fall_back_to_removal():
     it = _items()[0]
-    steps = [Step("t", "a", {"memo": m}, f"r{i}") for i, m in enumerate(("", "x=1", "x=1", "y=2"))]
-    for name in ("strip_memo", "keep_memo", "strip", "keep"):
-        for cleared in (False, True):
-            view = Episode(it, "x", "y", POLICIES[name], cleared, steps=list(steps)).view()
-            assert all(MEMO_HEAD not in s.result for s in view[:-1])
-            assert view[-1].result == ("r3\n\nMemos you have saved:\n- x=1\n- y=2" if "memo" in name else "r3")
+    e = Episode(it, "x", "y", POLICIES["strip"], "notes", steps=[Step("t", "a", {}, "r0", "a", ""), Step("t", "a", {}, "r1", "a", "k=1")])
+    assert [s.result for s in e.view()] == [REMOVED, "r1"]
+
+
+def test_answer_drops_reasoning():
+    raw = "<|channel|>analysis<|message|>why<|end|><|start|>assistant<|channel|>final<|message|>a=1\nb=2<|return|>"
+    assert FORMATS["gpt_oss"].answer(raw) == "a=1\nb=2"
+    for f in ("olmo3", "nemotron", "phi4"):
+        assert FORMATS[f].answer("why</think>\n\na=1\nb=2<|im_end|>") == "a=1\nb=2"

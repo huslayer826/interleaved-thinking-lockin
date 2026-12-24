@@ -9,19 +9,25 @@ from typing import Any, Callable, Iterable
 
 import numpy as np
 
+from itlock.crossover.env import RESULTS
+
 Record = dict[str, Any]
 
 
 def load(path: Path) -> list[Record]:
     with gzip.open(path, "rt", encoding="utf-8") as fh:
-        return [json.loads(line) for line in fh]
+        rows = [json.loads(line) for line in fh]
+    for r in rows:
+        if "results" not in r and "cleared" in r:  # early dev pilots
+            r["results"] = "removed" if r.pop("cleared") else "visible"
+    return rows
 
 
 def cell(records: Iterable[Record], **where: Any) -> list[Record]:
     return [r for r in records if all(r[k] == v for k, v in where.items())]
 
 
-PAIR_KEY = ("model", "item_id", "prior", "truth", "cleared")
+PAIR_KEY = ("model", "item_id", "prior", "truth", "results")
 
 
 def paired_diff(a: list[Record], b: list[Record], metric: str, key: tuple[str, ...] = PAIR_KEY) -> tuple[np.ndarray, list[str]]:
@@ -56,7 +62,10 @@ def cluster_ci(values: np.ndarray, clusters: list[str], n_boot: int = 10000, see
 
 
 def diff_ci(records: list[Record], metric: str, a: Record, b: Record, **kw: Any) -> dict[str, float]:
-    d, c = paired_diff(cell(records, **a), cell(records, **b), metric)
+    # Comparing two fates of old results pairs the same episode across them.
+    across = a.get("results") != b.get("results")
+    key = tuple(k for k in PAIR_KEY if not (across and k == "results"))
+    d, c = paired_diff(cell(records, **a), cell(records, **b), metric, key)
     return cluster_ci(d, c, **kw)
 
 
@@ -66,16 +75,16 @@ def rate(records: list[Record], metric: str | Callable[[Record], bool]) -> float
 
 
 def table(records: list[Record]) -> list[dict[str, Any]]:
-    """One row per policy, clearing level and evidence type."""
+    """One row per policy, fate of old results and evidence type."""
     rows = []
     for pol in dict.fromkeys(r["policy"] for r in records):
-        for clr in (False, True):
+        for fate in RESULTS:
             for ev in ("agree", "conflict"):
-                rs = cell(records, policy=pol, cleared=clr, evidence=ev)
+                rs = cell(records, policy=pol, results=fate, evidence=ev)
                 if not rs:
                     continue
                 rows.append({
-                    "policy": pol, "cleared": clr, "evidence": ev, "n": len(rs),
+                    "policy": pol, "results": fate, "evidence": ev, "n": len(rs),
                     "success": rate(rs, "success"), "target": rate(rs, "target_correct"), "locked": rate(rs, "locked_in"),
                     "memory": rate(rs, "memory_ok"), "submitted": rate(rs, lambda r: r["status"] == "submitted"),
                     "truncated": rate(rs, lambda r: r["status"] == "truncated"), "no_call": rate(rs, lambda r: r["status"] == "no_call"),
@@ -86,7 +95,7 @@ def table(records: list[Record]) -> list[dict[str, Any]]:
 
 
 def show(rows: list[dict[str, Any]]) -> str:
-    head = ["policy", "cleared", "evidence", "n", "success", "target", "locked", "memory", "submitted", "truncated", "no_call", "steps_out", "turns", "tokens"]
+    head = ["policy", "results", "evidence", "n", "success", "target", "locked", "memory", "submitted", "truncated", "no_call", "steps_out", "turns", "tokens"]
     fmt = lambda v: f"{v:.3f}" if isinstance(v, float) else str(v)
     lines = [head] + [[fmt(r[h]) for h in head] for r in rows]
     w = [max(len(l[i]) for l in lines) for i in range(len(head))]

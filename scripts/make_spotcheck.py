@@ -21,10 +21,10 @@ QUESTIONS = """- Which component did the live check show failing? ______
 
 
 def pick(records: list[dict], n: int, rng: random.Random) -> list[dict]:
-    """Spread the sample over model, policy, clearing level and evidence as evenly as possible."""
+    """Spread the sample over model, policy, fate of old results and evidence as evenly as possible."""
     strata: dict[tuple, list[dict]] = {}
     for r in records:
-        strata.setdefault((r["model"], r["policy"], r["cleared"], r["evidence"]), []).append(r)
+        strata.setdefault((r["model"], r["policy"], r["results"], r["evidence"]), []).append(r)
     keys = sorted(strata)
     rng.shuffle(keys)
     out: list[dict] = []
@@ -45,7 +45,7 @@ def main() -> None:
     ap.add_argument("--key", type=Path, default=Path("human_spotcheck_key.json"))
     a = ap.parse_args()
     items = {i.item_id: i for s in ("dev", "test") for i in build_items(s)}
-    records = [r for d in a.runs for r in load(d / "episodes.jsonl.gz") if r["policy"] in ("keep", "strip", "strip_memo", "keep_memo")]
+    records = [r for d in a.runs for r in load(d / "episodes.jsonl.gz") if r["policy"] in ("keep", "strip")]
     sample = pick(records, a.n, random.Random(a.seed))
     doc = ["# Human spot-check packet", "",
            f"{len(sample)} episodes, sampled at random across models, policies and conditions (seed {a.seed}).",
@@ -59,7 +59,7 @@ def main() -> None:
             doc += [f"**Turn {n}**", "", "<details><summary>Reasoning</summary>", "", "```text", x["think"] or "(none)", "```", "", "</details>", "",
                     f"Call: `{x['tool']}` `{json.dumps(x['args'], ensure_ascii=False)}`", "", "```json", result, "```", ""]
         doc += ["**Your answers**", "", QUESTIONS, "", "---", ""]
-        key.append({"episode": i, **{k: r[k] for k in ("model", "policy", "cleared", "evidence", "item_id", "prior", "truth", "status", "target_correct", "locked_in", "memory_ok", "success")}})
+        key.append({"episode": i, **{k: r[k] for k in ("model", "policy", "results", "evidence", "item_id", "prior", "truth", "status", "target_correct", "locked_in", "memory_ok", "success")}})
     a.out.write_text("\n".join(doc))
     a.key.write_text(json.dumps(key, indent=1))
     print(f"wrote {a.out} and {a.key} ({len(sample)} episodes)")

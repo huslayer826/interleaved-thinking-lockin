@@ -16,7 +16,7 @@ from itlock.benchmark.tools import format_pythonic_call
 from itlock.renderers.base import parse_pythonic_tool_call
 
 
-@dataclass(frozen=True)
+@dataclass
 class Step:
     """One finished agent turn: reasoning, tool call and tool result."""
 
@@ -25,6 +25,7 @@ class Step:
     args: dict[str, Any]
     result: str
     kind: str = ""
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,7 +92,12 @@ class Format:
     def parse(self, raw: str) -> Parsed:
         raise NotImplementedError
 
+    def answer(self, raw: str) -> str:
+        """Plain-text reply without the reasoning."""
+        return _SPECIAL.sub("", _split_think(raw)[1]).strip()
 
+
+_SPECIAL = re.compile(r"<\|[^|<>]*\|>|<SPECIAL_\d+>")
 _HARMONY_MSG = re.compile(r"(?:<\|start\|>)?(?P<head>[^<]*(?:<\|(?:channel|constrain)\|>[^<]*)*)<\|message\|>(?P<body>.*?)(?:<\|end\|>|<\|call\|>|<\|return\|>|(?=<\|start\|>)|$)", re.DOTALL)
 _HARMONY_TO = re.compile(r"to=(?:functions\.)?([A-Za-z_]\w*)")
 
@@ -109,7 +115,7 @@ class GptOss(Format):
             if st.think:
                 m["thinking"] = st.think
             msgs += [m, {"role": "tool", "name": st.tool, "tool_call_id": f"c{i}", "content": st.result}]
-        return tok.apply_chat_template(msgs, tools=tools, tokenize=False, add_generation_prompt=True, reasoning_effort=effort or "medium")
+        return tok.apply_chat_template(msgs, tools=tools or None, tokenize=False, add_generation_prompt=True, reasoning_effort=effort or "medium")
 
     def parse(self, raw):
         thinks, pre, call = [], [], None
@@ -127,6 +133,9 @@ class GptOss(Format):
         tool, args = call or _NONE
         return Parsed("\n".join(t for t in thinks if t), tool, args, call is not None, "\n".join(pre))
 
+    def answer(self, raw):
+        return self.parse(raw).preamble.strip()
+
 
 _OLMO_CALL = re.compile(r"<function_calls>(.*?)(?:</function_calls>|$)", re.DOTALL)
 
@@ -135,10 +144,10 @@ class Olmo3(Format):
     family = "olmo3"
 
     def render(self, tok, system, user, tools, steps, effort=None):
-        msgs: list[dict[str, Any]] = [
-            {"role": "system", "content": system, "functions": json.dumps([t["function"] for t in tools])},
-            {"role": "user", "content": user},
-        ]
+        head: dict[str, Any] = {"role": "system", "content": system}
+        if tools:
+            head["functions"] = json.dumps([t["function"] for t in tools])
+        msgs: list[dict[str, Any]] = [head, {"role": "user", "content": user}]
         for st in steps:
             msgs.append({
                 "role": "assistant",
@@ -166,7 +175,7 @@ class Nemotron(Format):
     off_template = True
 
     def render(self, tok, system, user, tools, steps, effort=None):
-        out = (
+        out = f"<SPECIAL_10>System\n{system}\n\n<SPECIAL_11>User\n{user}\n" if not tools else (
             f"<SPECIAL_10>System\n{system}\n\nYou can use the following tools to assist the user if required:\n"
             f"<AVAILABLE_TOOLS>{json.dumps([t['function'] for t in tools])}</AVAILABLE_TOOLS>\n\n"
             "If you decide to call any tool(s), use the following format:\n"
@@ -196,7 +205,7 @@ class Phi4(Format):
     off_template = True
 
     def render(self, tok, system, user, tools, steps, effort=None):
-        sys_txt = (
+        sys_txt = f"{system}\nFirst think inside <think> ... </think>, then give the answer." if not tools else (
             f"{system}\nFirst think inside <think> ... </think>, then give the tool call as one JSON object: "
             f"```json\n{{\"name\": \"<tool>\", \"arguments\": {{...}}}}\n```\nAvailable tools:\n{json.dumps([t['function'] for t in tools])}"
         )

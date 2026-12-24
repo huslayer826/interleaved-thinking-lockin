@@ -24,12 +24,12 @@ MODEL_NAMES = {
 }
 MACRO = {"gpt-oss-20b": "Gpt", "olmo-3-7b-think": "Olmo", "nemotron-nano-9b-v2": "Nemo", "phi-4-reasoning": "Phi"}
 POLICY_NAMES = {
-    "keep": "Keep all", "strip": "Strip all", "last1": "Keep last", "keep_remind": "Keep + reminder",
-    "strip_memo": "Strip + memo", "keep_memo": "Keep + memo", "transplant": "Transplant",
+    "keep": "Keep all", "strip": "Strip all", "last1": "Keep last", "keep_remind": "Keep + reminder", "transplant": "Transplant",
 }
 # Okabe-Ito colours: distinguishable with common colour-vision deficiencies.
-COLOR = {"keep": "#D55E00", "strip": "#0072B2", "strip_memo": "#009E73", "keep_memo": "#E69F00", "last1": "#CC79A7", "keep_remind": "#56B4E9"}
-CONTEXTS = [(False, "agree"), (False, "conflict"), (True, "agree"), (True, "conflict")]
+COLOR = {"keep": "#D55E00", "strip": "#0072B2", "last1": "#CC79A7", "keep_remind": "#56B4E9"}
+FATES = {"visible": "Vis", "removed": "Rem", "notes": "Note"}
+CONTEXTS = [(f, e) for f in FATES for e in ("agree", "conflict")]
 
 
 def camel(s: str) -> str:
@@ -40,8 +40,8 @@ def pct(v: float) -> str:
     return f"{100 * v:.1f}"
 
 
-def cell_of(res: dict, policy: str, cleared: bool, evidence: str) -> dict | None:
-    return next((r for r in res["cells"] if (r["policy"], r["cleared"], r["evidence"]) == (policy, cleared, evidence)), None)
+def cell_of(res: dict, policy: str, fate: str, evidence: str) -> dict | None:
+    return next((r for r in res["cells"] if (r["policy"], r["results"], r["evidence"]) == (policy, fate, evidence)), None)
 
 
 def macros(summary: dict) -> str:
@@ -49,7 +49,7 @@ def macros(summary: dict) -> str:
     for model, res in summary.items():
         m = MACRO[model]
         for r in res["cells"]:
-            stem = f"{m}{camel(r['policy'].replace('last1', 'lastone'))}{'Clr' if r['cleared'] else 'Ret'}{r['evidence'].capitalize()}"
+            stem = f"{m}{camel(r['policy'].replace('last1', 'lastone'))}{FATES[r['results']]}{r['evidence'].capitalize()}"
             for k in ("success", "target", "locked", "memory", "submitted"):
                 out.append(f"\\newcommand{{\\{stem}{k.capitalize()}}}{{{pct(r[k])}}}")
         for name, e in res["estimates"].items():
@@ -64,24 +64,27 @@ def macros(summary: dict) -> str:
 
 def main_table(summary: dict) -> str:
     """Success per context for every policy and model."""
-    rows = [r"\begin{tabular}{llrrrrr}", r"\toprule",
-            r" & & \multicolumn{2}{c}{Old results visible} & \multicolumn{2}{c}{Old results cleared} & \\",
-            r"Model & Policy & Agree & Conflict & Agree & Conflict & Mean \\", r"\midrule"]
+    rows = [r"\begin{tabular}{llrrrrrr}", r"\toprule",
+            r" & & \multicolumn{2}{c}{Visible} & \multicolumn{2}{c}{Removed} & \multicolumn{2}{c}{Notes} \\",
+            r"\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}",
+            r"Model & Reasoning & Agree & Conflict & Agree & Conflict & Agree & Conflict \\", r"\midrule"]
     for i, (model, res) in enumerate(summary.items()):
         rows += [r"\midrule"] if i else []
-        best = max(res["mean_success"].values())
-        for j, (pol, mean) in enumerate(res["mean_success"].items()):
-            cs = [cell_of(res, pol, c, e) for c, e in CONTEXTS]
-            vals = [pct(c["success"]) if c else "--" for c in cs]
-            shown = rf"\textbf{{{pct(mean)}}}" if mean == best else pct(mean)
-            rows.append(f"{MODEL_NAMES[model] if j == 0 else ''} & {POLICY_NAMES[pol]} & {' & '.join(vals)} & {shown} " + r"\\")
+        pols = [p for p in POLICY_NAMES if p != "transplant" and p in res["mean_success"]]
+        best = {ctx: max(cell_of(res, p, *ctx)["success"] for p in pols if cell_of(res, p, *ctx)) for ctx in CONTEXTS if any(cell_of(res, p, *ctx) for p in pols)}
+        for j, pol in enumerate(pols):
+            cells = []
+            for ctx in CONTEXTS:
+                c = cell_of(res, pol, *ctx)
+                cells.append("--" if not c else rf"\textbf{{{pct(c['success'])}}}" if c["success"] == best[ctx] else pct(c["success"]))
+            rows.append(f"{MODEL_NAMES[model] if j == 0 else ''} & {POLICY_NAMES[pol]} & {' & '.join(cells)} " + r"\\")
     return "\n".join(rows + [r"\bottomrule", r"\end{tabular}"]) + "\n"
 
 
 def fig_effects(summary: dict, path: Path) -> None:
-    """Keep minus strip: lock-in under conflict with results visible, memory with results cleared."""
-    panels = [("locked_in: keep-strip | retained conflict", "Added lock-in (pp)\nconflict, results visible"),
-              ("memory_ok: keep-strip | cleared all", "Added recall of facts (pp)\nresults cleared")]
+    """Keep minus strip: lock-in under conflict with results visible, recall with results removed."""
+    panels = [("locked_in: keep-strip | visible conflict", "Added lock-in (pp)\nconflict, results visible"),
+              ("memory_ok: keep-strip | removed all", "Added recall of facts (pp)\nresults removed")]
     fig, axes = plt.subplots(1, 2, figsize=(5.5, 0.55 + 0.36 * len(summary)), sharey=True)
     for ax, (name, label) in zip(axes, panels):
         for y, (model, res) in enumerate(summary.items()):

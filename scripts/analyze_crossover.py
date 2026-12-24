@@ -12,10 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from itlock.crossover.analysis import cell, cluster_ci, diff_ci, load, paired_diff, rate, show, table
-
-CONTEXTS = [(c, e) for c in (False, True) for e in ("agree", "conflict")]
-
+from itlock.crossover.analysis import cell, cluster_ci, diff_ci, load, show, table
+from itlock.crossover.env import RESULTS
 
 def auroc(neg: list[float], pos: list[float]) -> float:
     n, p = np.asarray(neg), np.asarray(pos)
@@ -27,8 +25,8 @@ def surprise(path: Path) -> dict:
     rows = load(path)
     out = {}
     for ctx in ("keep", "strip"):
-        for clr in (False, True):
-            rs = cell(rows, context=ctx, cleared=clr)
+        for fate in RESULTS:
+            rs = cell(rows, context=ctx, results=fate)
             if not rs:
                 continue
             mean = {(r["item_id"], r["prior"], r["truth"]): float(np.mean(r["nll"])) for r in rs}
@@ -41,7 +39,7 @@ def surprise(path: Path) -> dict:
                 if p != t and (i, t, t) in mean:
                     wins.append(float(v > mean[(i, t, t)]))
                     clusters.append(arch[i])
-            out[f"{ctx}|{'cleared' if clr else 'retained'}"] = {"auroc": auroc(neg, pos), "same_text_wins": cluster_ci(np.asarray(wins), clusters), "n": len(rs)}
+            out[f"{ctx}|{fate}"] = {"auroc": auroc(neg, pos), "same_text_wins": cluster_ci(np.asarray(wins), clusters), "n": len(rs)}
     return out
 
 
@@ -56,29 +54,34 @@ def analyse(raw: Path) -> dict:
         if cell(recs, **a) and cell(recs, **b):
             est[name] = diff_ci(recs, metric, a, b)
 
-    for clr in (False, True):
-        tag = "cleared" if clr else "retained"
+    for fate in RESULTS:
         for ev in ("agree", "conflict"):
+            here = dict(results=fate, evidence=ev)
             for metric in ("success", "locked_in", "memory_ok", "target_correct"):
-                add(f"{metric}: keep-strip | {tag} {ev}", metric, dict(policy="keep", cleared=clr, evidence=ev), dict(policy="strip", cleared=clr, evidence=ev))
+                add(f"{metric}: keep-strip | {fate} {ev}", metric, dict(policy="keep", **here), dict(policy="strip", **here))
             for pol in pols:
                 if pol not in ("keep", "strip", "transplant"):
                     for base in ("keep", "strip"):
-                        for metric in ("success", "locked_in", "memory_ok"):
-                            add(f"{metric}: {pol}-{base} | {tag} {ev}", metric, dict(policy=pol, cleared=clr, evidence=ev), dict(policy=base, cleared=clr, evidence=ev))
-            add(f"target_correct: transplant-keep | {tag} {ev}", "target_correct", dict(policy="transplant", cleared=clr, evidence=ev), dict(policy="keep", cleared=clr, evidence=ev))
+                        for metric in ("success", "locked_in"):
+                            add(f"{metric}: {pol}-{base} | {fate} {ev}", metric, dict(policy=pol, **here), dict(policy=base, **here))
+            add(f"target_correct: transplant-keep | {fate} {ev}", "target_correct", dict(policy="transplant", **here), dict(policy="keep", **here))
         for metric in ("success", "memory_ok"):
-            add(f"{metric}: keep-strip | {tag} all", metric, dict(policy="keep", cleared=clr), dict(policy="strip", cleared=clr))
-    # Average over the four contexts, each weighted equally.
-    for pol in pols:
-        for base in ("keep", "strip"):
-            if pol in (base, "transplant"):
-                continue
-            add(f"success: {pol}-{base} | all contexts", "success", dict(policy=pol), dict(policy=base))
+            add(f"{metric}: keep-strip | {fate} all", metric, dict(policy="keep", results=fate), dict(policy="strip", results=fate))
+        for pol in pols:
+            if pol not in ("keep", "strip", "transplant"):
+                for base in ("keep", "strip"):
+                    add(f"success: {pol}-{base} | {fate} all", "success", dict(policy=pol, results=fate), dict(policy=base, results=fate))
+    # Ways to run an agent whose old results are dropped to save space.
+    for pol in ("keep", "strip"):
+        add(f"success: strip with notes-{pol} without | all", "success", dict(policy="strip", results="notes"), dict(policy=pol, results="removed"))
+    add("success: strip with notes-strip with visible | all", "success", dict(policy="strip", results="notes"), dict(policy="strip", results="visible"))
 
     rows = table(recs)
     out = {"meta": json.loads((raw / "meta.json").read_text()), "cells": rows, "estimates": est}
-    out["mean_success"] = {p: float(np.mean([r["success"] for r in rows if r["policy"] == p])) for p in pols if p != "transplant"}
+    out["mean_success"] = {
+        p: {f: float(np.mean([r["success"] for r in rows if (r["policy"], r["results"]) == (p, f)])) for f in RESULTS if cell(rows, policy=p, results=f)}
+        for p in pols if p != "transplant"
+    }
     if (raw / "surprise.jsonl.gz").exists():
         out["surprise"] = surprise(raw / "surprise.jsonl.gz")
     return out
@@ -97,7 +100,7 @@ def main() -> None:
             if v["mean"] or v["lo"] or v["hi"]:
                 star = "*" if v["lo"] > 0 or v["hi"] < 0 else " "
                 print(f"{star} {k:62s} {100 * v['mean']:+6.1f} [{100 * v['lo']:+6.1f}, {100 * v['hi']:+6.1f}] n={v['n']}")
-        print("mean success over contexts:", {k: round(v, 3) for k, v in r["mean_success"].items()})
+        print("mean success:", {k: {f: round(x, 3) for f, x in v.items()} for k, v in r["mean_success"].items()})
         if "surprise" in r:
             print("surprise:", json.dumps(r["surprise"]))
     if a.out:

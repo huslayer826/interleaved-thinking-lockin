@@ -11,7 +11,7 @@ import platform
 import subprocess
 import time
 
-from itlock.crossover.env import tool_schemas
+from itlock.crossover.env import RESULTS, tool_schemas
 from itlock.crossover.formats import FORMATS
 from itlock.crossover.items import build_items, fingerprint
 from itlock.crossover.rollout import make_episodes, make_transplants, run, to_record
@@ -28,7 +28,7 @@ def surprise_records(engine, fmt, episodes, effort) -> list[dict]:
         if e.policy.name != "keep" or not ready_for_transplant(e):
             continue
         for pol in ("keep", "strip"):
-            probe = Episode(e.item, e.prior, e.truth, POLICIES[pol], e.cleared, steps=e.steps[:4])
+            probe = Episode(e.item, e.prior, e.truth, POLICIES[pol], e.results, steps=e.steps[:4])
             view = probe.view()
             live = view[-1].result
             view[-1] = type(view[-1])(view[-1].think, view[-1].tool, view[-1].args, mark, view[-1].kind)
@@ -46,7 +46,7 @@ def surprise_records(engine, fmt, episodes, effort) -> list[dict]:
             "prior": e.prior,
             "truth": e.truth,
             "evidence": "agree" if e.prior == e.truth else "conflict",
-            "cleared": e.cleared,
+            "results": e.results,
             "context": pol,
             "nll": [round(v, 5) for v in x],
         }
@@ -61,8 +61,8 @@ def main() -> None:
     ap.add_argument("--copies", type=int, default=2)
     ap.add_argument("--limit", type=int, default=0, help="use only the first N items per domain")
     ap.add_argument("--skip", type=int, default=0, help="leave out the first N items per domain")
-    ap.add_argument("--policies", nargs="+", default=["keep", "strip"])
-    ap.add_argument("--cleared", nargs="+", choices=["no", "yes"], default=["no", "yes"])
+    ap.add_argument("--policies", nargs="+", default=["keep", "strip", "last1", "keep_remind"])
+    ap.add_argument("--results", nargs="+", choices=RESULTS, default=list(RESULTS), help="fate of old tool results")
     ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--max-steps", type=int, default=10)
     ap.add_argument("--max-model-len", type=int, default=32768)
@@ -105,7 +105,7 @@ def main() -> None:
         print(f"wrote {path} ({len(eps)} episodes)", flush=True)
 
     gen = lambda prompts: engine.generate(prompts, a.max_tokens)
-    eps = make_episodes(items, a.policies, [c == "yes" for c in a.cleared])
+    eps = make_episodes(items, a.policies, a.results)
     run(eps, fmt, engine.tok, gen, a.max_steps, a.effort, tick)
     dump(eps, "episodes")
 
