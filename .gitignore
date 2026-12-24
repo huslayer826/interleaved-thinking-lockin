@@ -33,7 +33,7 @@ checkpoints/
 .idea/
 
 # Local-only scorecard and Colab session state (NEVER commit)
-.aris/local/SCORECARD.md
+.aris/
 .aris/local/colab_sessions.json
 .aris/local/colab_sessions.json.lock
 .aris/local/colab_key*
