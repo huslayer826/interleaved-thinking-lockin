@@ -12,15 +12,17 @@ We cross the two, so that they \emph{agree} in half of the episodes and \emph{co
 Every live-check text appears equally often in both halves.
 The text of the check therefore says nothing about whether it contradicts what came before, and only the agent's own history can make it a surprise.
 
-\paragraph{Visibility of old results.} In the \emph{visible} condition all tool results stay in the context.
-In the \emph{cleared} condition only the most recent one does, as in agent harnesses that remove old tool output to save space.
-The system prompt tells the agent so in the same words under every policy.
+\paragraph{Old tool results.} Agent harnesses often drop old tool output to save space. We compare three cases.
+In \emph{visible}, all results stay in the context.
+In \emph{removed}, only the latest result stays, and a placeholder marks each older one.
+In \emph{notes}, the placeholder also holds a short note of the values in the result.
+The same model writes each note in a separate call that sees the task and that one result, but none of the agent's reasoning.
+The system prompt tells the agent what happens to old results, in the same words under every policy below.
 
-\paragraph{Policies.} A policy decides what survives of the agent's earlier reasoning when the next turn is generated.
-\policy{Keep all} and \policy{Strip all} keep or remove all of it, and \policy{Keep last} keeps only the latest block.
+\paragraph{Earlier reasoning.} A policy decides what survives of the agent's reasoning from earlier turns.
+\policy{Keep all} and \policy{Strip all} keep or remove all of it. \policy{Keep last} keeps only the latest block.
 \policy{Keep + reminder} keeps everything and adds an instruction to trust new results over old reasoning.
-The two memo policies add a \texttt{memo} argument to every tool, in which the agent writes raw values it will need later, but no conclusions.
-\policy{Strip + memo} removes the reasoning and keeps the memos. \policy{Keep + memo} keeps both.
+The tools are the same in every cell.
 
 \paragraph{Transplant.} To test whether the \emph{content} of the reasoning matters, rather than its presence, we rerun the final decision with the agent's reasoning replaced by the reasoning the same model wrote for the same ticket when telemetry pointed to the other suspect.
 All numbers and codes are the same in both versions, so the transplant changes the belief and leaves the facts alone.

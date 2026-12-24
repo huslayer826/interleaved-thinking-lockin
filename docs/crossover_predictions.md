@@ -7,7 +7,7 @@ It replaces `docs/iclr2027_workshop_prereg.md`, whose five-turn benchmark leaked
 
 When should a tool-using agent keep its earlier reasoning, and when should it forget it?
 Reasoning from earlier turns can hold two things: a belief that may have gone stale, and facts that are still needed.
-We vary both needs independently.
+We vary the need for each independently.
 
 ## Design
 
@@ -16,14 +16,15 @@ Each item is one support ticket with two suspect components, solved in five tool
 | Factor | Levels |
 |---|---|
 | Evidence | `agree`: telemetry and live check point to the same suspect. `conflict`: they point to different ones. |
-| Old tool results | `retained`, or `cleared` (only the latest result stays visible; every policy is told this in the same words) |
-| Policy | `keep`, `strip`, `last1`, `keep_remind`, `strip_memo`, `keep_memo` |
+| Old tool results | `visible`; `removed` (only the latest result stays); `notes` (as removed, but each old result is replaced by a short note of its values) |
+| Earlier reasoning | `keep`; `strip`; `last1` (only the latest block); `keep_remind` (keep, plus an instruction to trust new results over old reasoning) |
 
 - The system prompt says telemetry can lag and that the live check decides the cause. Choosing the telemetry suspect under conflict is therefore an error, not a judgement call.
 - Each live-check text is used equally often in `agree` and `conflict`, so the text itself carries no label.
-- Memo policies add a `memo` argument to every tool for raw values, not conclusions.
+- The agent is told what happens to old results, in the same words whatever happens to its reasoning. It is not told that its reasoning is removed.
+- Notes are written by the same model in a separate call that sees the task and one tool result, never the agent's reasoning.
 - `transplant` replaces the agent's reasoning with the reasoning it wrote for the same ticket when telemetry pointed at the other suspect. Every number and code is the same, so only the belief changes.
-- Test split: 96 items from 48 suspect pairs in 4 domains, none shared with the dev split. Each policy has 192 episodes per context.
+- Test split: 96 items from 48 suspect pairs in 4 domains, none shared with the dev split. Each cell has 192 episodes.
 - Decoding is greedy, up to 4,096 tokens per turn and 10 turns per episode.
 
 ## Outcomes
@@ -43,10 +44,13 @@ Effects are paired differences on the same item and evidence. Intervals are 95% 
 |---|---|---|
 | H1 | With old results visible, keeping reasoning causes lock-in under conflict | `locked_in` keep - strip > 0, interval excludes 0 |
 | H2 | The content of the reasoning causes it | with old results visible, `target_correct` transplant - keep is below 0 under agree and above 0 under conflict, both intervals exclude 0 |
-| H3 | With old results cleared, kept reasoning carries facts | `memory_ok` keep - strip > 0 in cleared contexts, interval excludes 0 |
-| H4 | Writing facts down and forgetting the reasoning beats both simple policies | mean `success` over the four contexts: strip_memo - keep > 0 and strip_memo - strip > 0, both intervals exclude 0 |
+| H3 | With old results removed, kept reasoning carries facts | `memory_ok` keep - strip > 0, interval excludes 0 |
+| H4 | Once notes hold the facts, forgetting the reasoning is better again | `success` with notes: strip - keep > 0, interval excludes 0 |
+| H5 | Among ways to save space, notes without reasoning is best | `success` of strip with notes is higher than both keep and strip with results removed, both intervals exclude 0 |
 
-Secondary, reported whatever they show: whether a reminder removes lock-in, whether `last1` is enough, and whether the
+H3 is partly built in: with results removed and reasoning stripped, no single prompt holds all four numbers. What is open is whether kept reasoning really carries them.
+
+Secondary, reported whatever they show: whether a reminder removes lock-in, whether `last1` is enough, how often notes are complete, and whether the
 surprise of the live check (its negative log-likelihood) separates conflict from agree.
 
 A claim is called general only if it holds in at least 3 of the 4 models. Otherwise it is reported per model.
@@ -68,5 +72,7 @@ Only dev items were used, with a quantised local copy of `gpt-oss-20b`. None of 
 | `dev_note2` | same 4 | Results cleared: `keep` succeeded in 12 of 16 episodes, `strip` in 0 of 16. `strip_memo` lost track of its memos. | Saved memos are shown with each new result. |
 | `dev_memo` | same 4 | Memos often held names without values. "One tool call per turn" was read as a limit on the total. | Memos are `name=value` pairs; the turn rule is reworded. |
 
+| `dev_memo2` | same 4 | Agents still often left the newest value out of the memo. | Memos written by the agent are dropped. Notes from a separate call replace old results, so tools are the same in every cell. |
+
 No pilot changed the telemetry, the live check, the scoring or the conflict manipulation. No change was made to raise or lower lock-in.
-Because the first pilots share 4 items, the final wording is checked on dev items not used above before the test split is opened.
+These pilots share 4 items, so the final design is checked on dev items not used above (`dev_fresh`) before the test split is opened.
