@@ -1,12 +1,12 @@
 # STATUS (re-read after every compaction)
 
-Updated 2026-12-24 11:50 ET.
+Updated 2026-12-24 14:50 ET.
 
-- **Design frozen.** `docs/crossover_predictions.md`, commit fc97cfe, pushed. Test fingerprint 85a64364... Nothing about items, prompts, scoring or policies may change now.
-- **Factors:** evidence (agree, conflict) x old results (visible, removed, notes) x reasoning (keep, strip, last1, keep_remind), plus transplant and surprise.
-- **Next:** on a GPU: `scripts/colab.sh start <session> main "bash scripts/colab_main.sh gpt-oss-20b --effort medium"`, with `scripts/colab.sh keepalive <session>` in the background. This is the kill check: H1 must hold with at least 5 points. Then the other three models.
-- **GPU:** Colab L4 and A100 both returned 503 on every try since 10:04. Loop: `scripts/colab_acquire.sh`.
-- **Budget:** 7.6 of 120 units spent, balance 869.30, 0 sessions.
-- **Dev pilots only (never report as results):** `dev_fresh` strip with notes 16/16, keep with results removed 11/16, strip with results removed 0/16.
-- **Paper:** `paper/main.tex`; setup and related work drafted. Numbers, table and figure come from `scripts/make_paper_assets.py`; audit with `scripts/audit_paper.py`; bibliography from `scripts/build_bib.py`.
+- **Kill check PASSED** on gpt-oss-20b: H1 +18.2 [10.4, 26.0]; H2 to H5 also supported. See `docs/crossover_results.md`.
+- **Data:** `results/crossover/test_gpt-oss-20b/` (committed, checksums inside). Raw copy with cache in `results/raw/crossover/`.
+- **Design is frozen** at fc97cfe. Nothing about items, prompts, scoring or policies may change.
+- **Next:** Olmo-3-7B-Think and Nemotron-Nano-9B-v2 (fit an L4), Phi-4-reasoning (14B, needs an A100). `colab_main.sh dev <model>` first, read it, then `test <model>`. `scripts/colab_acquire.sh` starts the gpt-oss dev check by default: pass the next model before using it again.
+- **BLOCKED ON OMAR:** Paper 4's Colab search pauses while we hold a session. Do not request a GPU until Omar says which paper goes first.
+- **GPU:** no sessions. VM it-ow-l4-1224b stopped 14:43.
+- **Budget:** 13.7 of 120 units spent, balance 863.16.
 - **PRs:** #6 open, #7 draft. Never merge.

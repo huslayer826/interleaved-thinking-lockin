@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Try for a GPU at a gentle pace, set the VM up and start the dev check, so it never bills idle.
 # Gives up after 110 minutes. Leaves the A100 to other projects while they have a session.
-#   colab_acquire.sh <stamp> <gpu> [<gpu> ...]      session names are it-ow-<gpu>-<stamp>
+#   MODEL=<model> colab_acquire.sh <stamp> <gpu> [<gpu> ...]      session names are it-ow-<gpu>-<stamp>
 set -uo pipefail
 cd "$(dirname "$0")/.."
-stamp="$1"; shift
+: "${MODEL:?set MODEL}"; stamp="$1"; shift
 end=$((SECONDS + 6600)); i=0
 while [ $SECONDS -lt $end ]; do
   i=$((i + 1))
@@ -18,7 +18,7 @@ while [ $SECONDS -lt $end ]; do
       echo "ALLOCATED $name"
       bash scripts/colab.sh push "$name" 2>&1 | tail -1
       bash scripts/colab.sh sh "$name" "bash /content/itlock/scripts/colab_setup.sh" 2>&1 | tail -6
-      bash scripts/colab.sh start "$name" dev "bash scripts/colab_main.sh dev gpt-oss-20b --effort medium" && echo "DEV_STARTED $name"
+      bash scripts/colab.sh start "$name" dev "bash scripts/colab_main.sh dev $MODEL" && echo "DEV_STARTED $name"
       exit 0
     fi
   done

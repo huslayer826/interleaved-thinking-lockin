@@ -1,0 +1,12 @@
+\begin{tabular}{llrrrrrr}
+\toprule
+ & & \multicolumn{2}{c}{Visible} & \multicolumn{2}{c}{Removed} & \multicolumn{2}{c}{Notes} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}
+Model & Reasoning & Agree & Conflict & Agree & Conflict & Agree & Conflict \\
+\midrule
+gpt-oss-20b & Keep all & 97.9 & 72.4 & \textbf{86.5} & 67.2 & 96.9 & 70.8 \\
+ & Strip all & 97.9 & 90.6 & 0.0 & 0.0 & 96.9 & 91.1 \\
+ & Keep last & 97.9 & \textbf{95.3} & 0.0 & 0.0 & 96.9 & \textbf{94.8} \\
+ & Keep + reminder & \textbf{100.0} & 90.1 & 85.4 & \textbf{76.6} & \textbf{100.0} & 84.4 \\
+\bottomrule
+\end{tabular}

@@ -1,0 +1,40 @@
+{
+  "model": "gpt-oss-20b",
+  "split": "test",
+  "copies": 2,
+  "limit": 0,
+  "skip": 0,
+  "policies": [
+    "keep",
+    "strip",
+    "last1",
+    "keep_remind"
+  ],
+  "results": [
+    "visible",
+    "removed",
+    "notes"
+  ],
+  "max_tokens": 4096,
+  "max_steps": 10,
+  "max_model_len": 32768,
+  "effort": "medium",
+  "engine": "vllm",
+  "transplant": true,
+  "surprise": true,
+  "gpu_mem": 0.9,
+  "out": "/content/out/test_gpt-oss-20b",
+  "hf_id": "openai/gpt-oss-20b",
+  "off_template": false,
+  "fingerprint": "85a643648120923fe6f1936eb2c8b3029a4da79ef77d7684f8564e114bf20289",
+  "n_items": 96,
+  "commit": "7059d8cd896feb54f5373714c41b774824977520",
+  "reused_generations": 334,
+  "versions": {
+    "vllm": "0.35.0",
+    "transformers": "5.25.1",
+    "torch": "2.14.0+cu130"
+  },
+  "host": "Linux-6.6.159+-x86_64-with-glibc2.39",
+  "seconds": 4948.5
+}
