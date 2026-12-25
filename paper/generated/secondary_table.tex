@@ -1,0 +1,21 @@
+\begin{tabular}{lrr}
+\toprule
+Metric & gpt-oss-20b & Nemotron-Nano-9B-v2 \\
+\midrule
+Lock-in (keep $-$ strip, vis.), database & \textbf{+33.3 [+16.7, +50.0]} & +12.5 [-6.2, +33.3] \\
+Lock-in (keep $-$ strip, vis.), config & \textbf{+27.1 [+10.4, +43.8]} & +6.2 [-12.5, +25.0] \\
+Lock-in (keep $-$ strip, vis.), api & +10.4 [-4.2, +25.0] & -2.1 [-12.5, +10.4] \\
+Lock-in (keep $-$ strip, vis.), code & +2.1 [+0.0, +6.2] & +0.0 [-10.4, +12.5] \\
+\midrule
+Reminder $-$ strip (vis. conflict success) & -0.5 [-7.3, +6.2] & +2.1 [-6.2, +9.9] \\
+Reminder $-$ strip (notes conflict lock-in) & \textbf{+8.9 [+1.0, +17.7]} & \textbf{+9.4 [+4.2, +15.1]} \\
+Keep last $-$ strip (vis. conflict success) & \textbf{+4.7 [+0.5, +8.9]} & \textbf{-10.4 [-18.2, -2.6]} \\
+\midrule
+Note completeness (\%) & 96.4 & 97.1 \\
+Transplant-eligible episodes (\%) & 88.9 & 99.7 \\
+Surprise AUROC (keep, visible) & 0.58 & 0.57 \\
+Surprise AUROC (strip, visible) & 0.50 & 0.53 \\
+Same-text NLL higher under conflict (keep, vis., \%) & 90.7 & 91.1 \\
+Same-text NLL higher under conflict (strip, vis., \%) & 48.8 & 86.5 \\
+\bottomrule
+\end{tabular}

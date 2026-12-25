@@ -1,0 +1,40 @@
+{
+  "model": "nemotron-nano-9b-v2",
+  "split": "test",
+  "copies": 2,
+  "limit": 0,
+  "skip": 0,
+  "policies": [
+    "keep",
+    "strip",
+    "last1",
+    "keep_remind"
+  ],
+  "results": [
+    "visible",
+    "removed",
+    "notes"
+  ],
+  "max_tokens": 4096,
+  "max_steps": 10,
+  "max_model_len": 32768,
+  "effort": null,
+  "engine": "vllm",
+  "transplant": true,
+  "surprise": true,
+  "gpu_mem": 0.9,
+  "out": "/content/out/test_nemotron-nano-9b-v2",
+  "hf_id": "nvidia/NVIDIA-Nemotron-Nano-9B-v2",
+  "off_template": true,
+  "fingerprint": "85a643648120923fe6f1936eb2c8b3029a4da79ef77d7684f8564e114bf20289",
+  "n_items": 96,
+  "commit": "6993a1ba0a7c31714b256c6bc330882d27e5ebcc",
+  "reused_generations": 3644,
+  "versions": {
+    "vllm": "0.35.0",
+    "transformers": "5.25.1",
+    "torch": "2.14.0+cu130"
+  },
+  "host": "Linux-6.6.159+-x86_64-with-glibc2.39",
+  "seconds": 4566.2
+}

@@ -1373,5 +1373,1380 @@
     "n": 366
    }
   }
+ },
+ "test_nemotron-nano-9b-v2": {
+  "meta": {
+   "model": "nemotron-nano-9b-v2",
+   "split": "test",
+   "copies": 2,
+   "limit": 0,
+   "skip": 0,
+   "policies": [
+    "keep",
+    "strip",
+    "last1",
+    "keep_remind"
+   ],
+   "results": [
+    "visible",
+    "removed",
+    "notes"
+   ],
+   "max_tokens": 4096,
+   "max_steps": 10,
+   "max_model_len": 32768,
+   "effort": null,
+   "engine": "vllm",
+   "transplant": true,
+   "surprise": true,
+   "gpu_mem": 0.9,
+   "out": "/content/out/test_nemotron-nano-9b-v2",
+   "hf_id": "nvidia/NVIDIA-Nemotron-Nano-9B-v2",
+   "off_template": true,
+   "fingerprint": "85a643648120923fe6f1936eb2c8b3029a4da79ef77d7684f8564e114bf20289",
+   "n_items": 96,
+   "commit": "6993a1ba0a7c31714b256c6bc330882d27e5ebcc",
+   "reused_generations": 3644,
+   "versions": {
+    "vllm": "0.35.0",
+    "transformers": "5.25.1",
+    "torch": "2.14.0+cu130"
+   },
+   "host": "Linux-6.6.159+-x86_64-with-glibc2.39",
+   "seconds": 4566.2
+  },
+  "cells": [
+   {
+    "policy": "keep",
+    "results": "visible",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.9947916666666666,
+    "target": 0.9947916666666666,
+    "locked": 0.0,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2341.8489583333335
+   },
+   {
+    "policy": "keep",
+    "results": "visible",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.703125,
+    "target": 0.703125,
+    "locked": 0.2916666666666667,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2590.59375
+   },
+   {
+    "policy": "keep",
+    "results": "removed",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.9270833333333334,
+    "target": 0.9895833333333334,
+    "locked": 0.0,
+    "memory": 0.9375,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2352.2864583333335
+   },
+   {
+    "policy": "keep",
+    "results": "removed",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.8333333333333334,
+    "target": 0.890625,
+    "locked": 0.10416666666666667,
+    "memory": 0.9322916666666666,
+    "submitted": 0.9947916666666666,
+    "truncated": 0.0,
+    "no_call": 0.005208333333333333,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2407.296875
+   },
+   {
+    "policy": "keep",
+    "results": "notes",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.9791666666666666,
+    "target": 0.984375,
+    "locked": 0.0,
+    "memory": 0.9947916666666666,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2224.890625
+   },
+   {
+    "policy": "keep",
+    "results": "notes",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.8333333333333334,
+    "target": 0.8385416666666666,
+    "locked": 0.16145833333333334,
+    "memory": 0.9947916666666666,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2388.4427083333335
+   },
+   {
+    "policy": "strip",
+    "results": "visible",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.9947916666666666,
+    "target": 0.9947916666666666,
+    "locked": 0.0,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2520.0416666666665
+   },
+   {
+    "policy": "strip",
+    "results": "visible",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.7447916666666666,
+    "target": 0.7447916666666666,
+    "locked": 0.25,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2746.015625
+   },
+   {
+    "policy": "strip",
+    "results": "removed",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.0,
+    "target": 1.0,
+    "locked": 0.0,
+    "memory": 0.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2834.2708333333335
+   },
+   {
+    "policy": "strip",
+    "results": "removed",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.0,
+    "target": 1.0,
+    "locked": 0.0,
+    "memory": 0.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2834.2708333333335
+   },
+   {
+    "policy": "strip",
+    "results": "notes",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.9739583333333334,
+    "target": 0.9947916666666666,
+    "locked": 0.0,
+    "memory": 0.9791666666666666,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2333.7864583333335
+   },
+   {
+    "policy": "strip",
+    "results": "notes",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.9322916666666666,
+    "target": 0.953125,
+    "locked": 0.041666666666666664,
+    "memory": 0.9739583333333334,
+    "submitted": 0.9947916666666666,
+    "truncated": 0.005208333333333333,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2409.3489583333335
+   },
+   {
+    "policy": "last1",
+    "results": "visible",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.9947916666666666,
+    "target": 0.9947916666666666,
+    "locked": 0.0,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2344.4270833333335
+   },
+   {
+    "policy": "last1",
+    "results": "visible",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.640625,
+    "target": 0.640625,
+    "locked": 0.3229166666666667,
+    "memory": 0.9895833333333334,
+    "submitted": 0.9895833333333334,
+    "truncated": 0.010416666666666666,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2649.6822916666665
+   },
+   {
+    "policy": "last1",
+    "results": "removed",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.765625,
+    "target": 0.9947916666666666,
+    "locked": 0.0,
+    "memory": 0.765625,
+    "submitted": 0.9947916666666666,
+    "truncated": 0.005208333333333333,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2365.1822916666665
+   },
+   {
+    "policy": "last1",
+    "results": "removed",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.671875,
+    "target": 0.875,
+    "locked": 0.11979166666666667,
+    "memory": 0.7708333333333334,
+    "submitted": 0.9947916666666666,
+    "truncated": 0.005208333333333333,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2501.0677083333335
+   },
+   {
+    "policy": "last1",
+    "results": "notes",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.9895833333333334,
+    "target": 0.9895833333333334,
+    "locked": 0.0,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2223.3229166666665
+   },
+   {
+    "policy": "last1",
+    "results": "notes",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.828125,
+    "target": 0.828125,
+    "locked": 0.16666666666666666,
+    "memory": 0.9947916666666666,
+    "submitted": 0.9947916666666666,
+    "truncated": 0.005208333333333333,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2399.2395833333335
+   },
+   {
+    "policy": "keep_remind",
+    "results": "visible",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.984375,
+    "target": 0.984375,
+    "locked": 0.0,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2357.3958333333335
+   },
+   {
+    "policy": "keep_remind",
+    "results": "visible",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.765625,
+    "target": 0.765625,
+    "locked": 0.21875,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2571.265625
+   },
+   {
+    "policy": "keep_remind",
+    "results": "removed",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.8645833333333334,
+    "target": 0.9791666666666666,
+    "locked": 0.0,
+    "memory": 0.8854166666666666,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2431.3125
+   },
+   {
+    "policy": "keep_remind",
+    "results": "removed",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.8072916666666666,
+    "target": 0.90625,
+    "locked": 0.08854166666666667,
+    "memory": 0.890625,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2510.28125
+   },
+   {
+    "policy": "keep_remind",
+    "results": "notes",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.9947916666666666,
+    "target": 0.9947916666666666,
+    "locked": 0.0,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2253.5989583333335
+   },
+   {
+    "policy": "keep_remind",
+    "results": "notes",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.8541666666666666,
+    "target": 0.8541666666666666,
+    "locked": 0.13541666666666666,
+    "memory": 0.9947916666666666,
+    "submitted": 0.9947916666666666,
+    "truncated": 0.005208333333333333,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 5.0,
+    "tokens": 2445.4739583333335
+   },
+   {
+    "policy": "transplant",
+    "results": "visible",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.890625,
+    "target": 0.890625,
+    "locked": 0.0,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 1.0,
+    "tokens": 583.7239583333334
+   },
+   {
+    "policy": "transplant",
+    "results": "visible",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.9635416666666666,
+    "target": 0.9635416666666666,
+    "locked": 0.03125,
+    "memory": 0.9947916666666666,
+    "submitted": 0.9947916666666666,
+    "truncated": 0.005208333333333333,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 1.0,
+    "tokens": 571.0520833333334
+   },
+   {
+    "policy": "transplant",
+    "results": "removed",
+    "evidence": "agree",
+    "n": 190,
+    "success": 0.8315789473684211,
+    "target": 0.8894736842105263,
+    "locked": 0.0,
+    "memory": 0.9315789473684211,
+    "submitted": 0.9947368421052631,
+    "truncated": 0.0,
+    "no_call": 0.005263157894736842,
+    "steps_out": 0.0,
+    "turns": 1.0,
+    "tokens": 593.1105263157895
+   },
+   {
+    "policy": "transplant",
+    "results": "removed",
+    "evidence": "conflict",
+    "n": 190,
+    "success": 0.9315789473684211,
+    "target": 0.9894736842105263,
+    "locked": 0.0,
+    "memory": 0.9421052631578948,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 1.0,
+    "tokens": 533.4736842105264
+   },
+   {
+    "policy": "transplant",
+    "results": "notes",
+    "evidence": "agree",
+    "n": 192,
+    "success": 0.8958333333333334,
+    "target": 0.8958333333333334,
+    "locked": 0.0,
+    "memory": 1.0,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 1.0,
+    "tokens": 559.203125
+   },
+   {
+    "policy": "transplant",
+    "results": "notes",
+    "evidence": "conflict",
+    "n": 192,
+    "success": 0.984375,
+    "target": 0.9895833333333334,
+    "locked": 0.005208333333333333,
+    "memory": 0.9947916666666666,
+    "submitted": 1.0,
+    "truncated": 0.0,
+    "no_call": 0.0,
+    "steps_out": 0.0,
+    "turns": 1.0,
+    "tokens": 499.1354166666667
+   }
+  ],
+  "estimates": {
+   "success: keep-strip | visible agree": {
+    "mean": 0.0,
+    "lo": -0.015625,
+    "hi": 0.015625,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep-strip | visible agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | visible agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: keep-strip | visible agree": {
+    "mean": 0.0,
+    "lo": -0.015625,
+    "hi": 0.015625,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-keep | visible agree": {
+    "mean": 0.0,
+    "lo": -0.015625,
+    "hi": 0.015625,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-keep | visible agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-strip | visible agree": {
+    "mean": 0.0,
+    "lo": -0.015625,
+    "hi": 0.015625,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-strip | visible agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | visible agree": {
+    "mean": -0.010416666666666666,
+    "lo": -0.03125,
+    "hi": 0.010416666666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-keep | visible agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | visible agree": {
+    "mean": -0.010416666666666666,
+    "lo": -0.03125,
+    "hi": 0.010416666666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-strip | visible agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: transplant-keep | visible agree": {
+    "mean": -0.10416666666666667,
+    "lo": -0.15625,
+    "hi": -0.057291666666666664,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep-strip | visible conflict": {
+    "mean": -0.041666666666666664,
+    "lo": -0.11979166666666667,
+    "hi": 0.03125,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep-strip | visible conflict": {
+    "mean": 0.041666666666666664,
+    "lo": -0.036458333333333336,
+    "hi": 0.125,
+    "n": 192,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | visible conflict": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: keep-strip | visible conflict": {
+    "mean": -0.041666666666666664,
+    "lo": -0.11979166666666667,
+    "hi": 0.03125,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-keep | visible conflict": {
+    "mean": -0.0625,
+    "lo": -0.13020833333333334,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-keep | visible conflict": {
+    "mean": 0.03125,
+    "lo": -0.036458333333333336,
+    "hi": 0.10416666666666667,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-strip | visible conflict": {
+    "mean": -0.10416666666666667,
+    "lo": -0.18229166666666666,
+    "hi": -0.026041666666666668,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-strip | visible conflict": {
+    "mean": 0.07291666666666667,
+    "lo": -0.005208333333333333,
+    "hi": 0.15104166666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | visible conflict": {
+    "mean": 0.0625,
+    "lo": -0.005208333333333333,
+    "hi": 0.13541666666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-keep | visible conflict": {
+    "mean": -0.07291666666666667,
+    "lo": -0.14583333333333334,
+    "hi": -0.005208333333333333,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | visible conflict": {
+    "mean": 0.020833333333333332,
+    "lo": -0.0625,
+    "hi": 0.09895833333333333,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-strip | visible conflict": {
+    "mean": -0.03125,
+    "lo": -0.10416666666666667,
+    "hi": 0.046875,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: transplant-keep | visible conflict": {
+    "mean": 0.2604166666666667,
+    "lo": 0.1875,
+    "hi": 0.3333333333333333,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep-strip | visible all": {
+    "mean": -0.020833333333333332,
+    "lo": -0.059895833333333336,
+    "hi": 0.01569010416666572,
+    "n": 384,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | visible all": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: last1-keep | visible all": {
+    "mean": -0.03125,
+    "lo": -0.06516927083333328,
+    "hi": 0.0026041666666666665,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: last1-strip | visible all": {
+    "mean": -0.052083333333333336,
+    "lo": -0.09375,
+    "hi": -0.013020833333333334,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | visible all": {
+    "mean": 0.026041666666666668,
+    "lo": -0.010416666666666666,
+    "hi": 0.06510416666666667,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | visible all": {
+    "mean": 0.005208333333333333,
+    "lo": -0.0390625,
+    "hi": 0.049479166666666664,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: keep-strip | removed agree": {
+    "mean": 0.9270833333333334,
+    "lo": 0.8854166666666666,
+    "hi": 0.9635416666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep-strip | removed agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | removed agree": {
+    "mean": 0.9375,
+    "lo": 0.8958333333333334,
+    "hi": 0.9739583333333334,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: keep-strip | removed agree": {
+    "mean": -0.010416666666666666,
+    "lo": -0.026041666666666668,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-keep | removed agree": {
+    "mean": -0.16145833333333334,
+    "lo": -0.22916666666666666,
+    "hi": -0.08854166666666667,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-keep | removed agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-strip | removed agree": {
+    "mean": 0.765625,
+    "lo": 0.703125,
+    "hi": 0.828125,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-strip | removed agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | removed agree": {
+    "mean": -0.0625,
+    "lo": -0.11458333333333333,
+    "hi": -0.010416666666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-keep | removed agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | removed agree": {
+    "mean": 0.8645833333333334,
+    "lo": 0.8020833333333334,
+    "hi": 0.921875,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-strip | removed agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: transplant-keep | removed agree": {
+    "mean": -0.1,
+    "lo": -0.1631578947368421,
+    "hi": -0.0425531914893617,
+    "n": 190,
+    "clusters": 48
+   },
+   "success: keep-strip | removed conflict": {
+    "mean": 0.8333333333333334,
+    "lo": 0.765625,
+    "hi": 0.8958333333333334,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep-strip | removed conflict": {
+    "mean": 0.10416666666666667,
+    "lo": 0.052083333333333336,
+    "hi": 0.16145833333333334,
+    "n": 192,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | removed conflict": {
+    "mean": 0.9322916666666666,
+    "lo": 0.8854166666666666,
+    "hi": 0.96875,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: keep-strip | removed conflict": {
+    "mean": -0.109375,
+    "lo": -0.171875,
+    "hi": -0.057291666666666664,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-keep | removed conflict": {
+    "mean": -0.16145833333333334,
+    "lo": -0.2604166666666667,
+    "hi": -0.06770833333333333,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-keep | removed conflict": {
+    "mean": 0.015625,
+    "lo": -0.03125,
+    "hi": 0.0625,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-strip | removed conflict": {
+    "mean": 0.671875,
+    "lo": 0.5989583333333334,
+    "hi": 0.7447916666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-strip | removed conflict": {
+    "mean": 0.11979166666666667,
+    "lo": 0.07291666666666667,
+    "hi": 0.171875,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | removed conflict": {
+    "mean": -0.026041666666666668,
+    "lo": -0.10416666666666667,
+    "hi": 0.052083333333333336,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-keep | removed conflict": {
+    "mean": -0.015625,
+    "lo": -0.07291666666666667,
+    "hi": 0.036588541666664774,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | removed conflict": {
+    "mean": 0.8072916666666666,
+    "lo": 0.734375,
+    "hi": 0.8697916666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-strip | removed conflict": {
+    "mean": 0.08854166666666667,
+    "lo": 0.041666666666666664,
+    "hi": 0.140625,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: transplant-keep | removed conflict": {
+    "mean": 0.1,
+    "lo": 0.0425531914893617,
+    "hi": 0.1631578947368421,
+    "n": 190,
+    "clusters": 48
+   },
+   "success: keep-strip | removed all": {
+    "mean": 0.8802083333333334,
+    "lo": 0.8333333333333334,
+    "hi": 0.921875,
+    "n": 384,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | removed all": {
+    "mean": 0.9348958333333334,
+    "lo": 0.8932291666666666,
+    "hi": 0.9713541666666666,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: last1-keep | removed all": {
+    "mean": -0.16145833333333334,
+    "lo": -0.2421875,
+    "hi": -0.08333333333333333,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: last1-strip | removed all": {
+    "mean": 0.71875,
+    "lo": 0.65625,
+    "hi": 0.78125,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | removed all": {
+    "mean": -0.044270833333333336,
+    "lo": -0.1015625,
+    "hi": 0.013085937499999053,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | removed all": {
+    "mean": 0.8359375,
+    "lo": 0.7734375,
+    "hi": 0.890625,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: keep-strip | notes agree": {
+    "mean": 0.005208333333333333,
+    "lo": -0.015625,
+    "hi": 0.026041666666666668,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep-strip | notes agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | notes agree": {
+    "mean": 0.015625,
+    "lo": 0.0,
+    "hi": 0.041666666666666664,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: keep-strip | notes agree": {
+    "mean": -0.010416666666666666,
+    "lo": -0.03125,
+    "hi": 0.010416666666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-keep | notes agree": {
+    "mean": 0.010416666666666666,
+    "lo": -0.015625,
+    "hi": 0.036458333333333336,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-keep | notes agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-strip | notes agree": {
+    "mean": 0.015625,
+    "lo": -0.015625,
+    "hi": 0.052083333333333336,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-strip | notes agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | notes agree": {
+    "mean": 0.015625,
+    "lo": -0.005208333333333333,
+    "hi": 0.036458333333333336,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-keep | notes agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | notes agree": {
+    "mean": 0.020833333333333332,
+    "lo": -0.005208333333333333,
+    "hi": 0.057291666666666664,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-strip | notes agree": {
+    "mean": 0.0,
+    "lo": 0.0,
+    "hi": 0.0,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: transplant-keep | notes agree": {
+    "mean": -0.08854166666666667,
+    "lo": -0.13020833333333334,
+    "hi": -0.046875,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep-strip | notes conflict": {
+    "mean": -0.09895833333333333,
+    "lo": -0.171875,
+    "hi": -0.03125,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep-strip | notes conflict": {
+    "mean": 0.11979166666666667,
+    "lo": 0.062369791666666785,
+    "hi": 0.1875,
+    "n": 192,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | notes conflict": {
+    "mean": 0.020833333333333332,
+    "lo": 0.0,
+    "hi": 0.046875,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: keep-strip | notes conflict": {
+    "mean": -0.11458333333333333,
+    "lo": -0.18229166666666666,
+    "hi": -0.052083333333333336,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-keep | notes conflict": {
+    "mean": -0.005208333333333333,
+    "lo": -0.06770833333333333,
+    "hi": 0.057291666666666664,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-keep | notes conflict": {
+    "mean": 0.005208333333333333,
+    "lo": -0.057291666666666664,
+    "hi": 0.06770833333333333,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: last1-strip | notes conflict": {
+    "mean": -0.10416666666666667,
+    "lo": -0.16666666666666666,
+    "hi": -0.036458333333333336,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: last1-strip | notes conflict": {
+    "mean": 0.125,
+    "lo": 0.07291666666666667,
+    "hi": 0.18229166666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | notes conflict": {
+    "mean": 0.020833333333333332,
+    "lo": -0.046875,
+    "hi": 0.08854166666666667,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-keep | notes conflict": {
+    "mean": -0.026041666666666668,
+    "lo": -0.09375,
+    "hi": 0.041666666666666664,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | notes conflict": {
+    "mean": -0.078125,
+    "lo": -0.14583333333333334,
+    "hi": -0.005208333333333333,
+    "n": 192,
+    "clusters": 48
+   },
+   "locked_in: keep_remind-strip | notes conflict": {
+    "mean": 0.09375,
+    "lo": 0.041666666666666664,
+    "hi": 0.15104166666666666,
+    "n": 192,
+    "clusters": 48
+   },
+   "target_correct: transplant-keep | notes conflict": {
+    "mean": 0.15104166666666666,
+    "lo": 0.08854166666666667,
+    "hi": 0.21875,
+    "n": 192,
+    "clusters": 48
+   },
+   "success: keep-strip | notes all": {
+    "mean": -0.046875,
+    "lo": -0.0859375,
+    "hi": -0.0078125,
+    "n": 384,
+    "clusters": 48
+   },
+   "memory_ok: keep-strip | notes all": {
+    "mean": 0.018229166666666668,
+    "lo": 0.0,
+    "hi": 0.044270833333333336,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: last1-keep | notes all": {
+    "mean": 0.0026041666666666665,
+    "lo": -0.03125,
+    "hi": 0.036458333333333336,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: last1-strip | notes all": {
+    "mean": -0.044270833333333336,
+    "lo": -0.0859375,
+    "hi": 0.0,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: keep_remind-keep | notes all": {
+    "mean": 0.018229166666666668,
+    "lo": -0.020833333333333332,
+    "hi": 0.0546875,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: keep_remind-strip | notes all": {
+    "mean": -0.028645833333333332,
+    "lo": -0.07291666666666667,
+    "hi": 0.018229166666666668,
+    "n": 384,
+    "clusters": 48
+   },
+   "target_correct: transplant-keep | all agree": {
+    "mean": -0.0975609756097561,
+    "lo": -0.13637559808612437,
+    "hi": -0.06097560975609756,
+    "n": 574,
+    "clusters": 48
+   },
+   "target_correct: transplant-keep | all conflict": {
+    "mean": 0.17073170731707318,
+    "lo": 0.12020905923344948,
+    "hi": 0.22569444444444445,
+    "n": 574,
+    "clusters": 48
+   },
+   "success: strip with notes-keep without | all": {
+    "mean": 0.07291666666666667,
+    "lo": 0.018229166666666668,
+    "hi": 0.12760416666666666,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: strip with notes-strip without | all": {
+    "mean": 0.953125,
+    "lo": 0.9140625,
+    "hi": 0.984375,
+    "n": 384,
+    "clusters": 48
+   },
+   "success: strip with notes-strip with visible | all": {
+    "mean": 0.08333333333333333,
+    "lo": 0.033854166666666664,
+    "hi": 0.13020833333333334,
+    "n": 384,
+    "clusters": 48
+   }
+  },
+  "notes": {
+   "n": 384,
+   "complete": 0.9713541666666666
+  },
+  "locked_in_if_submitted": {
+   "keep | visible": 0.2916666666666667,
+   "keep | removed": 0.10471204188481677,
+   "keep | notes": 0.16145833333333334,
+   "strip | visible": 0.25,
+   "strip | removed": 0.0,
+   "strip | notes": 0.041884816753926704,
+   "last1 | visible": 0.3263157894736842,
+   "last1 | removed": 0.12041884816753928,
+   "last1 | notes": 0.16753926701570682,
+   "keep_remind | visible": 0.21875,
+   "keep_remind | removed": 0.08854166666666667,
+   "keep_remind | notes": 0.13612565445026178,
+   "transplant | visible": 0.031413612565445025,
+   "transplant | removed": 0.0,
+   "transplant | notes": 0.005208333333333333
+  },
+  "transplant_share": 0.9965277777777778,
+  "by_domain": {
+   "api": {
+    "mean": -0.020833333333333332,
+    "lo": -0.125,
+    "hi": 0.10416666666666667,
+    "n": 48,
+    "clusters": 12
+   },
+   "code": {
+    "mean": 0.0,
+    "lo": -0.10416666666666667,
+    "hi": 0.125,
+    "n": 48,
+    "clusters": 12
+   },
+   "config": {
+    "mean": 0.0625,
+    "lo": -0.125,
+    "hi": 0.25,
+    "n": 48,
+    "clusters": 12
+   },
+   "database": {
+    "mean": 0.125,
+    "lo": -0.0625,
+    "hi": 0.3333333333333333,
+    "n": 48,
+    "clusters": 12
+   }
+  },
+  "mean_success": {
+   "keep": {
+    "visible": 0.8489583333333333,
+    "removed": 0.8802083333333334,
+    "notes": 0.90625
+   },
+   "strip": {
+    "visible": 0.8697916666666666,
+    "removed": 0.0,
+    "notes": 0.953125
+   },
+   "last1": {
+    "visible": 0.8177083333333333,
+    "removed": 0.71875,
+    "notes": 0.9088541666666667
+   },
+   "keep_remind": {
+    "visible": 0.875,
+    "removed": 0.8359375,
+    "notes": 0.9244791666666666
+   }
+  },
+  "surprise": {
+   "keep|visible": {
+    "auroc": 0.56689453125,
+    "same_text_wins": {
+     "mean": 0.9114583333333334,
+     "lo": 0.8697916666666666,
+     "hi": 0.9479166666666666,
+     "n": 192,
+     "clusters": 48
+    },
+    "n": 384
+   },
+   "keep|removed": {
+    "auroc": 0.5266577122337656,
+    "same_text_wins": {
+     "mean": 0.7736842105263158,
+     "lo": 0.7263157894736842,
+     "hi": 0.8210526315789474,
+     "n": 190,
+     "clusters": 48
+    },
+    "n": 382
+   },
+   "keep|notes": {
+    "auroc": 0.5290798611111112,
+    "same_text_wins": {
+     "mean": 0.7395833333333334,
+     "lo": 0.6875,
+     "hi": 0.7916666666666666,
+     "n": 192,
+     "clusters": 48
+    },
+    "n": 384
+   },
+   "strip|visible": {
+    "auroc": 0.5275065104166666,
+    "same_text_wins": {
+     "mean": 0.8645833333333334,
+     "lo": 0.8177083333333334,
+     "hi": 0.90625,
+     "n": 192,
+     "clusters": 48
+    },
+    "n": 384
+   },
+   "strip|removed": {
+    "auroc": 0.49994517694142154,
+    "same_text_wins": {
+     "mean": 0.08947368421052632,
+     "lo": 0.05263157894736842,
+     "hi": 0.13157894736842105,
+     "n": 190,
+     "clusters": 48
+    },
+    "n": 382
+   },
+   "strip|notes": {
+    "auroc": 0.5048014322916666,
+    "same_text_wins": {
+     "mean": 0.578125,
+     "lo": 0.5416666666666666,
+     "hi": 0.6197916666666666,
+     "n": 192,
+     "clusters": 48
+    },
+    "n": 384
+   }
+  }
  }
 }
