@@ -19,10 +19,17 @@ import matplotlib.pyplot as plt
 MODEL_NAMES = {
     "gpt-oss-20b": "gpt-oss-20b",
     "nemotron-nano-9b-v2": "Nemotron-Nano-9B-v2",
+    "r1-distill-llama-8b": "R1-Distill-Llama-8B",
     "phi-4-reasoning": "Phi-4-reasoning",
     "olmo-3-7b-think": "Olmo-3-7B-Think",
 }
-MACRO = {"gpt-oss-20b": "Gpt", "olmo-3-7b-think": "Olmo", "nemotron-nano-9b-v2": "Nemo", "phi-4-reasoning": "Phi"}
+MACRO = {
+    "gpt-oss-20b": "Gpt",
+    "olmo-3-7b-think": "Olmo",
+    "nemotron-nano-9b-v2": "Nemo",
+    "phi-4-reasoning": "Phi",
+    "r1-distill-llama-8b": "Rone",
+}
 POLICY_NAMES = {
     "keep": "Keep all", "strip": "Strip all", "last1": "Keep last", "keep_remind": "Keep + reminder", "transplant": "Transplant",
 }

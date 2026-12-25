@@ -226,4 +226,40 @@ class Phi4(Format):
         return Parsed(think, *(got or _NONE), got is not None, "" if got else vis)
 
 
-FORMATS: dict[str, Format] = {f.family: f for f in (GptOss(), Olmo3(), Nemotron(), Phi4())}
+_R1_CALL = re.compile(
+    r"<｜tool▁call▁begin｜>function<｜tool▁sep｜>([A-Za-z_]\w*)\s*```json\s*(\{.*?\})\s*```<｜tool▁call▁end｜>",
+    re.DOTALL,
+)
+
+
+class R1Llama(Format):
+    family = "r1_llama"
+    off_template = True
+
+    def render(self, tok, system, user, tools, steps, effort=None):
+        bos = getattr(tok, "bos_token", None) or "<｜begin▁of▁sentence｜>"
+        sys_txt = f"{system}\nFirst think inside <think> ... </think>, then give the answer." if not tools else (
+            f"{system}\nFirst think inside <think> ... </think>, then emit one tool call as a JSON object:\n"
+            f"```json\n{{\"name\": \"<tool>\", \"arguments\": {{...}}}}\n```\nAvailable tools:\n{json.dumps([t['function'] for t in tools])}"
+        )
+        out = f"{bos}{sys_txt}<｜User｜>{user}"
+        for st in steps:
+            think = f"<think>\n{st.think}\n</think>\n" if st.think else ""
+            call = json.dumps({"name": st.tool, "arguments": st.args})
+            out += (
+                f"<｜Assistant｜>{think}```json\n{call}\n```<｜end▁of▁sentence｜>"
+                f"<｜User｜>Tool result:\n{st.result}"
+            )
+        return out + "<｜Assistant｜><think>\n"
+
+    def parse(self, raw):
+        think, vis = _split_think(raw)
+        for name, body in _R1_CALL.findall(vis):
+            args = _loads(body.strip())
+            if isinstance(args, dict):
+                return Parsed(think, name, args, True)
+        got = _json_call(vis)
+        return Parsed(think, *(got or _NONE), got is not None, "" if got else vis)
+
+
+FORMATS: dict[str, Format] = {f.family: f for f in (GptOss(), Olmo3(), Nemotron(), Phi4(), R1Llama())}

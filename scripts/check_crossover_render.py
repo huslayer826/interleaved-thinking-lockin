@@ -21,6 +21,7 @@ BLOCK = {
     "olmo3": re.compile(r"<think>THOUGHT\d</think>"),
     "nemotron": re.compile(r"<think>\nTHOUGHT\d\n</think>\n\n"),
     "phi4": re.compile(r"<think>\nTHOUGHT\d\n</think>\n"),
+    "r1_llama": re.compile(r"<think>\nTHOUGHT\d\n</think>\n"),
 }
 
 

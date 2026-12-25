@@ -16,7 +16,7 @@ import re
 import numpy as np
 
 FIELDS = {"Success": "success", "Target": "target_correct", "Locked": "locked_in", "Memory": "memory_ok"}
-MACRO = {"gpt-oss-20b": "Gpt", "olmo-3-7b-think": "Olmo", "nemotron-nano-9b-v2": "Nemo", "phi-4-reasoning": "Phi"}
+MACRO = {"gpt-oss-20b": "Gpt", "olmo-3-7b-think": "Olmo", "nemotron-nano-9b-v2": "Nemo", "phi-4-reasoning": "Phi", "r1-distill-llama-8b": "Rone"}
 FATE = {"visible": "Vis", "removed": "Rem", "notes": "Note"}
 POLICY = {"keep": "Keep", "strip": "Strip", "last1": "Lastone", "keep_remind": "KeepRemind", "transplant": "Transplant"}
 
@@ -45,12 +45,12 @@ def main() -> int:
                 print(f"MISMATCH {stem}{name}: paper {macros.get(stem + name)} raw {want}")
     print(f"{checked} cell rates recomputed from raw episodes, {bad} mismatches")
     text = "\n".join(f"{p.name}:{i}: {l}" for p in sorted((a.paper / "sections").glob("*.tex")) for i, l in enumerate(p.read_text().splitlines(), 1) if not l.lstrip().startswith("%"))
-    used = set(re.findall(r"\\((?:Gpt|Olmo|Nemo|Phi)[A-Z]\w*)", text))
+    used = set(re.findall(r"\\((?:Gpt|Olmo|Nemo|Phi|Rone)[A-Z]\w*)", text))
     missing = sorted(u for u in used if u not in macros)
     print(f"{len(used)} number macros used in the text, {len(missing)} undefined {missing}")
     print("numbers typed by hand (each needs a source):")
     for line in text.splitlines():
-        body = re.sub(r"\\(?:cite\w*|ref|label|input|includegraphics)(?:\[[^\]]*\])?\{[^}]*\}|gpt-oss-20b|Olmo-3-7B-Think|Nemotron-Nano-9B-v2|Phi-4-reasoning", "", line.split(": ", 1)[-1])
+        body = re.sub(r"\\(?:cite\w*|ref|label|input|includegraphics)(?:\[[^\]]*\])?\{[^}]*\}|gpt-oss-20b|Olmo-3-7B-Think|Nemotron-Nano-9B-v2|Phi-4-reasoning|R1-Distill-Llama-8B", "", line.split(": ", 1)[-1])
         if re.search(r"\d", body):
             print("  ", line[:200])
     return bool(bad or missing)
