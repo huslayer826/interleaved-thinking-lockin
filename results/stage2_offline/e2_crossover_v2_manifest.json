@@ -1,0 +1,49 @@
+{
+  "disjoint_from_stage1": true,
+  "splits": {
+    "dev_standard_5turn": {
+      "n_tickets": 32,
+      "n_paired_episodes_per_cell": 128,
+      "by_domain": {
+        "code": 8,
+        "database": 8,
+        "api": 8,
+        "config": 8
+      },
+      "sha256": "1d3912be9a4b39ca6be54c003a419df3a103c451750340169595440d64c202f1"
+    },
+    "dev_extended_7turn": {
+      "n_tickets": 32,
+      "n_paired_episodes_per_cell": 128,
+      "by_domain": {
+        "code": 8,
+        "database": 8,
+        "api": 8,
+        "config": 8
+      },
+      "sha256": "64f6a581a4d099547483e6f9ff3cb58443eba0ad14960c76a3cc2d7d2882fd11"
+    },
+    "test_standard_5turn": {
+      "n_tickets": 256,
+      "n_paired_episodes_per_cell": 1024,
+      "by_domain": {
+        "code": 64,
+        "database": 64,
+        "api": 64,
+        "config": 64
+      },
+      "sha256": "e4caf2f57004ef7ee7397baea7ee905fdc3250b1f24b38a39066aa2bf820c8c5"
+    },
+    "test_extended_7turn": {
+      "n_tickets": 256,
+      "n_paired_episodes_per_cell": 1024,
+      "by_domain": {
+        "code": 64,
+        "database": 64,
+        "api": 64,
+        "config": 64
+      },
+      "sha256": "6d6bfd7e72374b923753249f4071882b27779f2df7035b3d266a7f42e74c174d"
+    }
+  }
+}
