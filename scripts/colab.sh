@@ -17,10 +17,10 @@ import sys
 b,f,s,c=map(float,sys.argv[1:]); assert b>f+10,"account floor reached"; assert s-b<c-5,"project cap reached"; print(f"balance {b}, spent at most {s-b:.1f} of {c:.0f}")
 P
        c new -s "$3" --gpu "$2";;
-  push) own "$2"; git archive --format=tar.gz -o /tmp/itlock_push.tgz HEAD; c upload -s "$2" /tmp/itlock_push.tgz /content/itlock.tgz
-        c ssh -i "$KEY" -s "$2" -- "mkdir -p /content/itlock /content/out && tar xzf /content/itlock.tgz -C /content/itlock && echo $(git rev-parse HEAD) > /content/itlock/COMMIT && cat /content/itlock/COMMIT";;
-  sh) own "$2"; c ssh -i "$KEY" -s "$2" -- "$3";;
-  start) own "$2"; c ssh -i "$KEY" -s "$2" -- "mkdir -p /content/out && cd /content/itlock && nohup env PYTHONPATH=. HF_HUB_ENABLE_HF_TRANSFER=1 PATH=/content/venv/bin:\$PATH bash -c '$4; echo \"EXIT \$?\"' > /content/out/$3.log 2>&1 < /dev/null & sleep 1";;
+  push) own "$2"; git archive --format=tar.gz -o /tmp/itlock_push.tgz HEAD -- itlock scripts tests pyproject.toml; timeout 180 c upload -s "$2" /tmp/itlock_push.tgz /content/itlock.tgz
+        timeout 180 c ssh -i "$KEY" -s "$2" -- "mkdir -p /content/itlock /content/out && tar xzf /content/itlock.tgz -C /content/itlock && echo $(git rev-parse HEAD) > /content/itlock/COMMIT && cat /content/itlock/COMMIT";;
+  sh) own "$2"; timeout 180 c ssh -i "$KEY" -s "$2" -- "$3";;
+  start) own "$2"; timeout 180 c ssh -i "$KEY" -s "$2" -- "mkdir -p /content/out && cd /content/itlock && nohup env PYTHONPATH=. HF_HUB_ENABLE_HF_TRANSFER=1 PATH=/content/venv/bin:\$PATH bash -c '$4; echo \"EXIT \$?\"' > /content/out/$3.log 2>&1 < /dev/null & sleep 1";;
   log) own "$2"; c ssh -i "$KEY" -s "$2" -- "grep -aE 'turn |wrote|DONE|EXIT|Error|Traceback' /content/out/$3.log | tail -${4:-8}; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader";;
   pull) own "$2"; mkdir -p "$ROOT/results/raw/crossover"; c ssh -i "$KEY" -s "$2" -- "cd /content/out && tar czf /content/out.tgz ." ; c download -s "$2" /content/out.tgz /tmp/itlock_out.tgz; tar xzf /tmp/itlock_out.tgz -C "$ROOT/results/raw/crossover"; ls "$ROOT/results/raw/crossover";;
   keepalive) own "$2"; while c sessions 2>/dev/null | grep -q "$2"; do echo 'print(1)' | c exec -s "$2" --timeout 60 >/dev/null 2>&1 || true; sleep 240; done;;
