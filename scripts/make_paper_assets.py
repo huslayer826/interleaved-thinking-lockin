@@ -74,9 +74,23 @@ def macros(summary: dict) -> str:
             stem = f"{m}D{camel(name.replace('last1', 'lastone').replace('-', ' minus '))}"
             out.append(f"\\newcommand{{\\{stem}}}{{{100 * e['mean']:+.1f}}}")
             out.append(f"\\newcommand{{\\{stem}CI}}{{[{100 * e['lo']:+.1f}, {100 * e['hi']:+.1f}]}}")
+        h4 = res["estimates"].get("success: keep-strip | notes all")
+        if h4:
+            out.append(f"\\newcommand{{\\{m}HFour}}{{{-100 * h4['mean']:+.1f}}}")
+            out.append(f"\\newcommand{{\\{m}HFourCI}}{{[{ -100 * h4['hi']:+.1f}, {-100 * h4['lo']:+.1f}]}}")
         if res.get("notes", {}).get("complete") is not None:
             out.append(f"\\newcommand{{\\{m}NotesComplete}}{{{pct(res['notes']['complete'])}}}")
             out.append(f"\\newcommand{{\\{m}NotesCount}}{{{res['notes']['n']}}}")
+            out.append(f"\\newcommand{{\\{m}NoteTokens}}{{{res['notes'].get('mean_note_tokens', 0.0):.0f}}}")
+        for k_h2, suf in [
+            ("target_correct: transplant-keep | all agree", "TransplantPairs"),
+        ]:
+            e = res["estimates"].get(k_h2)
+            if e:
+                out.append(f"\\newcommand{{\\{m}{suf}}}{{{e['n']}}}")
+        if "keep|visible" in res.get("surprise", {}):
+            out.append(f"\\newcommand{{\\{m}SurpVisPairs}}{{{res['surprise']['keep|visible']['same_text_wins']['n']}}}")
+            out.append(f"\\newcommand{{\\{m}SurpVisRows}}{{{res['surprise']['keep|visible']['n']}}}")
         out.append(f"\\newcommand{{\\{m}TransplantShare}}{{{pct(res.get('transplant_share', 0.0))}}}")
         for d, e in res.get("by_domain", {}).items():
             stem = f"{m}Dom{camel(d)}"
@@ -156,10 +170,19 @@ def hygiene_table(summary: dict) -> str:
 
 
 def secondary_table(summary: dict) -> str:
-    """Secondary pre-registered metrics: domains, notes, transplant share, surprise."""
+    """Secondary pre-registered metrics: per-fate H2, domains, reminders, notes, surprise."""
     cols = "l" + "r" * len(summary)
     hdr = "Metric & " + " & ".join(MODEL_NAMES[m] for m in summary) + r" \\"
     rows = [rf"\begin{{tabular}}{{{cols}}}", r"\toprule", hdr, r"\midrule"]
+    for fate, flab in (("visible", "visible"), ("removed", "removed"), ("notes", "notes")):
+        for ev in ("agree", "conflict"):
+            k = f"target_correct: transplant-keep | {fate} {ev}"
+            vals = [
+                f"{fmt_est(res['estimates'].get(k))} ($n$={res['estimates'][k]['n']})" if k in res["estimates"] else "--"
+                for res in summary.values()
+            ]
+            rows.append(f"H2 transplant $-$ keep ({flab}, {ev}) & {' & '.join(vals)} " + r"\\")
+    rows.append(r"\midrule")
     for d in ("database", "config", "api", "code"):
         vals = [fmt_est(res.get("by_domain", {}).get(d)) for res in summary.values()]
         rows.append(f"Lock-in (keep $-$ strip, vis.), {d} & {' & '.join(vals)} " + r"\\")
@@ -168,12 +191,13 @@ def secondary_table(summary: dict) -> str:
     rows.append("Reminder $-$ strip (notes conflict lock-in) & " + " & ".join(fmt_est(res["estimates"].get("locked_in: keep_remind-strip | notes conflict")) for res in summary.values()) + r" \\")
     rows.append("Keep last $-$ strip (vis. conflict success) & " + " & ".join(fmt_est(res["estimates"].get("success: last1-strip | visible conflict")) for res in summary.values()) + r" \\")
     rows.append(r"\midrule")
-    rows.append("Note completeness (\\%) & " + " & ".join(pct(res["notes"]["complete"]) if res.get("notes", {}).get("complete") is not None else "--" for res in summary.values()) + r" \\")
+    rows.append("Note completeness (\\%, strict regex, $n$=384) & " + " & ".join(pct(res["notes"]["complete"]) if res.get("notes", {}).get("complete") is not None else "--" for res in summary.values()) + r" \\")
+    rows.append("Mean note-taker tokens per episode (notes) & " + " & ".join(f"{res['notes'].get('mean_note_tokens', 0.0):.0f}" for res in summary.values()) + r" \\")
     rows.append("Transplant-eligible episodes (\\%) & " + " & ".join(pct(res.get("transplant_share", 0.0)) for res in summary.values()) + r" \\")
     rows.append("Surprise AUROC (keep, visible) & " + " & ".join(f"{res['surprise']['keep|visible']['auroc']:.2f}" if "keep|visible" in res.get("surprise", {}) else "--" for res in summary.values()) + r" \\")
     rows.append("Surprise AUROC (strip, visible) & " + " & ".join(f"{res['surprise']['strip|visible']['auroc']:.2f}" if "strip|visible" in res.get("surprise", {}) else "--" for res in summary.values()) + r" \\")
-    rows.append("Same-text NLL higher under conflict (keep, vis., \\%) & " + " & ".join(pct(res["surprise"]["keep|visible"]["same_text_wins"]["mean"]) if "keep|visible" in res.get("surprise", {}) else "--" for res in summary.values()) + r" \\")
-    rows.append("Same-text NLL higher under conflict (strip, vis., \\%) & " + " & ".join(pct(res["surprise"]["strip|visible"]["same_text_wins"]["mean"]) if "strip|visible" in res.get("surprise", {}) else "--" for res in summary.values()) + r" \\")
+    rows.append("Same-text NLL higher under conflict (keep, vis., \\%) & " + " & ".join(f"{pct(res['surprise']['keep|visible']['same_text_wins']['mean'])} ($n$={res['surprise']['keep|visible']['same_text_wins']['n']})" if "keep|visible" in res.get("surprise", {}) else "--" for res in summary.values()) + r" \\")
+    rows.append("Same-text NLL higher under conflict (strip, vis., \\%) & " + " & ".join(f"{pct(res['surprise']['strip|visible']['same_text_wins']['mean'])} ($n$={res['surprise']['strip|visible']['same_text_wins']['n']})" if "strip|visible" in res.get("surprise", {}) else "--" for res in summary.values()) + r" \\")
     return "\n".join(rows + [r"\bottomrule", r"\end{tabular}"]) + "\n"
 
 
@@ -195,15 +219,15 @@ def fig_effects(summary: dict, path: Path) -> None:
     axes[0].set_yticks(range(len(summary)), [MODEL_NAMES[m] for m in summary])
     axes[0].set_ylim(len(summary) - 0.5, -0.5)
     fig.tight_layout(pad=0.5)
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight", pad_inches=0.06)
     plt.close(fig)
 
 
 def fig_transplant(summary: dict, path: Path) -> None:
     """Transplant minus keep on target accuracy under agree vs conflict (pooled across result fates)."""
-    fig, ax = plt.subplots(figsize=(5.5, 0.75 + 0.45 * len(summary)))
-    offsets = [("agree", -0.14, "Agree (wrong belief transplanted)", COLOR["agree"], "s"),
-               ("conflict", +0.14, "Conflict (right belief transplanted)", COLOR["conflict"], "o")]
+    fig, ax = plt.subplots(figsize=(5.5, 0.85 + 0.48 * len(summary)))
+    offsets = [("agree", -0.14, "Agree (wrong belief)", COLOR["agree"], "s"),
+               ("conflict", +0.14, "Conflict (right belief)", COLOR["conflict"], "o")]
     for ev, dy, label, col, marker in offsets:
         first = True
         for y, (model, res) in enumerate(summary.items()):
@@ -218,9 +242,9 @@ def fig_transplant(summary: dict, path: Path) -> None:
     ax.set_xlabel("Target accuracy shift: transplant $-$ keep (pp, 95% CI)", fontsize=8)
     ax.tick_params(labelsize=8, length=2)
     ax.spines[["top", "right", "left"]].set_visible(False)
-    ax.legend(frameon=False, fontsize=7.5, loc="upper center", bbox_to_anchor=(0.5, 1.28), ncol=2)
+    ax.legend(frameon=False, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, 1.32), ncol=2)
     fig.tight_layout(pad=0.5)
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
 
 

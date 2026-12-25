@@ -101,6 +101,8 @@ def analyse(raw: Path) -> dict:
     rows = table(recs)
     out = {"meta": json.loads((raw / "meta.json").read_text()), "cells": rows, "estimates": est}
     out["notes"] = note_completeness(recs, out["meta"]["split"])
+    ntoks = [r.get("note_tokens", 0) for r in recs if r["results"] == "notes" and r["policy"] == "strip"]
+    out["notes"]["mean_note_tokens"] = float(np.mean(ntoks)) if ntoks else 0.0
     out["locked_in_if_submitted"] = {
         f"{r['policy']} | {r['results']}": r["locked"] / r["submitted"] if r["submitted"] else None for r in rows if r["evidence"] == "conflict"
     }

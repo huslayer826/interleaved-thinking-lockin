@@ -1,1 +1,70 @@
-% written after the test runs
+\section{Results}
+\label{sec:results}
+
+We evaluate 4,608 held-out test episodes per completed model (96 tickets $\times$ 2 evidence arms $\times$ 2 prior assignments $\times$ 3 result fates $\times$ 4 reasoning policies), plus paired transplant episodes and live-check log-likelihood probes.
+Table~\ref{tab:main} reports full-episode success rates across all cells; Table~\ref{tab:hypotheses} summarizes the five pre-registered hypotheses (H1--H5); Figure~\ref{fig:effects} and Figure~\ref{fig:transplant} plot the core crossover and causal transplant shifts.
+Per-cell submission, truncation, no-call, and step-limit shares appear in Appendix Table~\ref{tab:hygiene}.
+
+\begin{table}[htbp]
+\centering
+\caption{Full-episode success (\%) on the 96-ticket held-out test split (192 episodes per cell). Best policy in each column and model is in \textbf{bold}.}
+\label{tab:main}
+\small
+\input{generated/main_table}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Pre-registered hypotheses H1--H5 (paired percentage-point differences with 95\% cluster-bootstrap intervals over 48 suspect pairs). \textbf{Bold} indicates intervals excluding zero. H4 is reported as strip minus keep under notes.}
+\label{tab:hypotheses}
+\small
+\input{generated/hypotheses_table}
+\end{table}
+
+\paragraph{Crossover between fact retention and belief lock-in (H1, H3, H4, H5).}
+On gpt-oss-20b, all five pre-registered predictions pass (Table~\ref{tab:hypotheses}).
+When old tool results stay visible and evidence conflicts, \policy{Keep all} locks in on \GptKeepVisConflictLocked\% of episodes versus \GptStripVisConflictLocked\% for \policy{Strip all}, an increase of \GptDLockedInKeepMinusStripVisibleConflict{}~pp (\GptDLockedInKeepMinusStripVisibleConflictCI{}, exceeding the 5-point stopping threshold for H1).
+When old tool results are removed, \policy{Keep all} recalls the required parameter and approval code \GptDMemoryOkKeepMinusStripRemovedAll{}~pp (\GptDMemoryOkKeepMinusStripRemovedAllCI{}) more often than \policy{Strip all} (H3), while stripped agents run out of turns in \GptStripRemConflictStepsOut\% of conflict episodes and succeed \GptStripRemAgreeSuccess\% of the time.
+Once isolated notes hold the values (passing our strict regex check in \GptNotesComplete\% of 384 notes; the rare strict misses use readable key aliases such as \texttt{active\_shard\_base\_weight=24}, allowing agree success to reach \GptStripNoteAgreeSuccess\%), the sign flips back: \policy{Strip all} raises conflict success from \GptKeepNoteConflictSuccess\% to \GptStripNoteConflictSuccess\% (overall H4 advantage \GptHFour{}~pp, \GptHFourCI{}) and beats both \policy{Keep all} (\GptDSuccessStripWithNotesMinusKeepWithoutAll{}~pp) and \policy{Strip all} (\GptDSuccessStripWithNotesMinusStripWithoutAll{}~pp) without notes (H5).
+
+On Nemotron-Nano-9B-v2, four of five pre-registered hypotheses pass (H2--H5) while H1 is non-significant with raw results visible (\NemoDLockedInKeepMinusStripVisibleConflict{}~pp, \NemoDLockedInKeepMinusStripVisibleConflictCI{}).
+Inspecting the visible cells explains why: \policy{Keep all} locks in on \NemoKeepVisConflictLocked\% of conflict episodes, yet \policy{Strip all} still locks in on \NemoStripVisConflictLocked\% because the raw stale telemetry remains in the prompt and re-induces the wrong suspect.
+Consistent with raw-telemetry anchoring, removing old tool results actually raises Nemotron's \policy{Keep all} conflict success from \NemoKeepVisConflictSuccess\% to \NemoKeepRemConflictSuccess\% (Table~\ref{tab:main}).
+Replacing raw telemetry with fact-only notes (strict regex completeness \NemoNotesComplete\%) eliminates this telemetry anchoring: stripped lock-in falls from \NemoStripVisConflictLocked\% to \NemoStripNoteConflictLocked\%, exposing a significant reasoning lock-in gap under notes (\NemoDLockedInKeepMinusStripNotesConflict{}~pp, \NemoDLockedInKeepMinusStripNotesConflictCI{}) and raising conflict success from \NemoKeepNoteConflictSuccess\% to \NemoStripNoteConflictSuccess\% (H4 overall \NemoHFour{}~pp, \NemoHFourCI{}).
+Strikingly, \policy{Strip all} with notes achieves the highest overall success of any condition on Nemotron-Nano-9B-v2, outperforming even \policy{Strip all} with full visible results by \NemoDSuccessStripWithNotesMinusStripWithVisibleAll{}~pp (\NemoDSuccessStripWithNotesMinusStripWithVisibleAllCI{}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{generated/effects.pdf}
+\caption{Opposing effects of keeping earlier reasoning (\policy{Keep all} minus \policy{Strip all}, percentage points with 95\% CIs). Left: added lock-in under conflict with old results visible (H1). Right: added recall of numeric facts when old results are removed (H3).}
+\label{fig:effects}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.88\linewidth]{generated/transplant.pdf}
+\caption{Causal transplant test (H2): replacing the agent's reasoning with reasoning written by the same model for the opposite telemetry suspect (all numbers identical) lowers target accuracy under agreement and raises it under conflict across both models.}
+\label{fig:transplant}
+\end{figure}
+
+\paragraph{Causal effect of reasoning content (H2).}
+In both models, \GptTransplantShare\% (gpt-oss-20b, $n=\GptTransplantPairs{}$ paired episodes per arm) and \NemoTransplantShare\% (Nemotron-Nano-9B-v2, $n=\NemoTransplantPairs{}$) of \policy{Keep all} episodes followed the canonical call order and were eligible for transplant.
+Swapping in reasoning from the opposite telemetry prior---holding all tool outputs, numbers, and codes fixed---moves target accuracy in the predicted direction in every individual fate of old results (Figure~\ref{fig:transplant}; per-fate intervals in Appendix Table~\ref{tab:secondary}).
+Pooled across all three result fates, transplanting wrong-belief reasoning lowers target accuracy under agreement by \GptDTargetCorrectTransplantMinusKeepAllAgree{}~pp (\GptDTargetCorrectTransplantMinusKeepAllAgreeCI{}) on gpt-oss-20b and \NemoDTargetCorrectTransplantMinusKeepAllAgree{}~pp (\NemoDTargetCorrectTransplantMinusKeepAllAgreeCI{}) on Nemotron-Nano-9B-v2.
+Conversely, transplanting right-belief reasoning raises target accuracy under conflict by \GptDTargetCorrectTransplantMinusKeepAllConflict{}~pp (\GptDTargetCorrectTransplantMinusKeepAllConflictCI{}) on gpt-oss-20b and \NemoDTargetCorrectTransplantMinusKeepAllConflict{}~pp (\NemoDTargetCorrectTransplantMinusKeepAllConflictCI{}) on Nemotron-Nano-9B-v2---lifting Nemotron's visible conflict target accuracy from \NemoKeepVisConflictTarget\% to \NemoTransplantVisConflictTarget\% (\NemoDTargetCorrectTransplantMinusKeepVisibleConflict{}~pp).
+Thus, even on Nemotron-Nano-9B-v2 where raw visible telemetry masks the \policy{Keep}--\policy{Strip} gap, the belief written inside the reasoning trace causally drives a large fraction of conflict failures.
+
+\paragraph{Secondary checks: reminders, \policy{Keep last}, domains, and surprise.}
+Table~\ref{tab:secondary} in Appendix~\ref{app:secondary} collects all pre-registered secondary analyses:
+\begin{itemize}
+\item \emph{One-sentence reminder (\policy{Keep + reminder}).} With old results visible, reminding the agent to trust new evidence matches \policy{Strip all} on conflict success (\GptDSuccessKeepRemindMinusStripVisibleConflict{}~pp on gpt-oss-20b; \NemoDSuccessKeepRemindMinusStripVisibleConflict{}~pp on Nemotron-Nano-9B-v2). With notes, however, the reminder leaves significantly more lock-in than stripping on both models (\GptDLockedInKeepRemindMinusStripNotesConflict{}~pp, \GptDLockedInKeepRemindMinusStripNotesConflictCI{} on gpt-oss-20b; \NemoDLockedInKeepRemindMinusStripNotesConflict{}~pp, \NemoDLockedInKeepRemindMinusStripNotesConflictCI{} on Nemotron-Nano-9B-v2).
+\item \emph{Recency window (\policy{Keep last}).} Behavior diverges sharply across models for a clear behavioral reason visible in Table~\ref{tab:main}. Under \emph{removed}, \policy{Keep last} scores \GptLastoneRemAgreeSuccess\% on gpt-oss-20b (its fourth-turn trace is terse, e.g.\ \emph{``Now probe\_schema''}, carrying neither old facts nor the stale hypothesis) whereas Nemotron achieves \NemoLastoneRemAgreeSuccess\% agree / \NemoLastoneRemConflictSuccess\% conflict because it restates both earlier numbers and its prior suspect in Turn~4. Consequently, \policy{Keep last} achieves the highest conflict success on gpt-oss-20b (\GptLastoneVisConflictSuccess\% visible, \GptLastoneNoteConflictSuccess\% notes; \GptDSuccessLastoneMinusStripVisibleConflict{}~pp over \policy{Strip all} visible), yet hurts Nemotron-Nano-9B-v2 by \NemoDSuccessLastoneMinusStripVisibleConflict{}~pp under visible results and \NemoDSuccessLastoneMinusStripNotesConflict{}~pp under notes.
+\item \emph{Domain heterogeneity.} On gpt-oss-20b, visible lock-in concentrates in database (\GptDomDatabase{}~pp, \GptDomDatabaseCI{}) and configuration (\GptDomConfig{}~pp, \GptDomConfigCI{}) tickets, with smaller effects on API (\GptDomApi{}~pp) and near-zero on code (\GptDomCode{}~pp). Nemotron shows the same rank order (database \NemoDomDatabase{}~pp, code \NemoDomCode{}~pp), though all per-domain visible intervals cross zero because of its high stripped baseline. Appendix~\ref{app:transcript} shows a verbatim database conflict trace where \policy{Keep all} rationalizes away an \texttt{inconsistent} schema probe in favor of earlier telemetry while \policy{Strip all} updates cleanly.
+\item \emph{Live-check surprise.} On canonical episodes ($n=\GptSurpVisPairs{}$ same-text pairs for gpt-oss-20b; $n=\NemoSurpVisPairs{}$ for Nemotron-Nano-9B-v2), cross-ticket mean per-token NLL of the live-check response barely separates conflict from agreement (AUROC \GptSurpKeepVisibleAuroc{} keep / \GptSurpStripVisibleAuroc{} strip on gpt-oss-20b; \NemoSurpKeepVisibleAuroc{} / \NemoSurpStripVisibleAuroc{} on Nemotron-Nano-9B-v2), because ticket-level phrasing variance swamps the few tokens naming the failing component. On identical live-check text, NLL is higher under conflict \GptSurpKeepVisibleWin\% of the time on gpt-oss-20b and \NemoSurpKeepVisibleWin\% on Nemotron-Nano-9B-v2 with reasoning kept; when reasoning is stripped, this drops to chance on gpt-oss-20b (\GptSurpStripVisibleWin\%) but remains \NemoSurpStripVisibleWin\% on Nemotron-Nano-9B-v2, directly corroborating Nemotron's strong raw-telemetry anchoring.
+\end{itemize}
+
+\paragraph{Development-check failures on smaller or non-tool-trained models.}
+Before opening the held-out test split, we ran a four-ticket development check (one unseen ticket per domain, 96 episodes per model across \policy{Keep all} and \policy{Strip all}) on the remaining two pre-registered models plus one exploratory replacement under the same greedy 4,096-token protocol.
+None reliably completed the five-turn tool loop: Olmo-3-7B-Think truncated at 4,096 tokens on 100\% of Turn-0 prompts without emitting a tool call; Phi-4-reasoning entered greedy repetition loops inside \texttt{<think>} on 100\% of Turn-0 prompts; and DeepSeek-R1-Distill-Llama-8B stopped cleanly in 425--655 tokens but emitted no parseable tool call by Turn~2--3 in 100\% of \policy{Keep all} episodes.
+Because greedy decoding is known to induce repetition loops in several reasoning models trained for stochastic sampling, these failures reflect incompatibility with our frozen greedy multi-turn protocol rather than general reasoning inability.
+Following our protocol, we did not alter prompts or decoding to rescue them and did not run them on the test split.

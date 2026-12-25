@@ -1,1 +1,26 @@
-% written after the test runs
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+\paragraph{Practical takeaway: separate facts from beliefs.}
+Our results reconcile why previous studies disagreed on whether to retain earlier reasoning \citep{wang2026forget,wisznia2026think,preserve2026}.
+Keeping earlier reasoning is neither universally good nor universally harmful: it acts as an uncalibrated cache that bundles durable facts together with revisable beliefs.
+When tool harnesses drop old outputs to save context without extracting their values, keeping reasoning is essential for recall (H3).
+Once an isolated note writer extracts the values without seeing the agent's reasoning, keeping earlier reasoning becomes a liability under conflicting evidence (H4), and stripping reasoning with notes beats both keep-all and strip-all without notes (H5).
+On Nemotron-Nano-9B-v2, replacing raw telemetry with fact-only notes even outperforms keeping all tool outputs visible, showing that stale raw tool text can anchor beliefs alongside stale thoughts.
+
+\paragraph{Why naive surprise gating does not suffice---and compute trade-offs.}
+A tempting systems shortcut is to detect contradictions online from the prefill negative log-likelihood of each incoming tool response and evict reasoning only on high-surprise turns.
+Our measurements reveal an important pitfall: while kept reasoning genuinely raises the model's surprise on the exact same live-check text in over 90\% of conflict pairs, unnormalized cross-ticket NLL achieves only \GptSurpKeepVisibleAuroc{} and \NemoSurpKeepVisibleAuroc{} AUROC.
+Simple unconditional fact-state decoupling (\policy{Strip all} with isolated notes) avoids threshold calibration altogether and achieves \GptStripNoteConflictSuccess\% and \NemoStripNoteConflictSuccess\% conflict success across both models.
+However, isolated note-taking is not free: it adds three extra model calls per episode (mean \GptNoteTokens{} note-taker tokens on gpt-oss-20b and \NemoNoteTokens{} on Nemotron-Nano-9B-v2, in addition to the agent tokens in Table~\ref{tab:hygiene}) and invalidates prefix caches whenever earlier blocks change.
+When old tool outputs can stay visible on gpt-oss-20b, \policy{Keep last} (\GptLastoneVisConflictSuccess\% conflict) and \policy{Keep + reminder} (\GptKeepRemindVisConflictSuccess\% conflict at roughly half the agent tokens) match or exceed \policy{Strip all} with notes without extra note-taker calls.
+
+\paragraph{Limitations.}
+We highlight five concrete limits that bound our claims:
+\begin{enumerate}
+\item \textbf{Two completed families under greedy decoding.} Our pre-registered generality rule required support in at least three of four models. Because Olmo-3-7B-Think, Phi-4-reasoning, and DeepSeek-R1-Distill-Llama-8B failed greedy five-turn tool execution on development checks, our findings currently rest on two architectures (gpt-oss-20b native; Nemotron-Nano-9B-v2 off-template). Evaluating larger tool-trained open models ($\ge$32B) and recommended-temperature sampling is needed before claiming cross-family generality.
+\item \textbf{Synthetic benchmark and note-taker schema privilege.} The 96 support tickets isolate belief and memory cleanly, but real software-engineering and API environments involve noisier observations, non-canonical call orders, and partial-authority conflicts. Moreover, our user prompt names every downstream field (\texttt{base\_weight}, \texttt{delta\_offset}, etc.), which makes isolated fact extraction much easier than in open-ended tasks where relevant facts are unknown upfront.
+\item \textbf{H3 and cross-fate prompt wording.} With old results removed and reasoning stripped, no single prompt contains all four required values, so the 0\% baseline is expected; what H3 establishes is that kept reasoning carries those values reliably (\GptDMemoryOkKeepMinusStripRemovedAll{} and \NemoDMemoryOkKeepMinusStripRemovedAll{}~pp). In addition, the \emph{removed} system prompt includes an extra sentence instructing the agent to write down values it will need later (Appendix~\ref{app:prompts}), so cross-fate comparisons such as H5a jointly vary both context fate and that instruction.
+\item \textbf{Prompting and recency compete when results stay visible.} A single reminder sentence matches stripping when all tool outputs stay visible, though it still loses under notes. Moreover, \policy{Keep last} helps gpt-oss-20b but hurts Nemotron-Nano-9B-v2, indicating that partial retention policies are model-dependent.
+\item \textbf{Black-box measurements.} Our crossover and transplant experiments establish behavioral causation from reasoning text, but do not yet localize attention heads, KV cache vs.\ Mamba-2 recurrent-state carry-over, or serving-level prefix-cache trade-offs.
+\end{enumerate}

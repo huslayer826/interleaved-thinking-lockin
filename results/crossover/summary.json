@@ -1233,7 +1233,8 @@
   },
   "notes": {
    "n": 384,
-   "complete": 0.9635416666666666
+   "complete": 0.9635416666666666,
+   "mean_note_tokens": 1981.8333333333333
   },
   "locked_in_if_submitted": {
    "keep | visible": 0.2631578947368421,
@@ -2608,7 +2609,8 @@
   },
   "notes": {
    "n": 384,
-   "complete": 0.9713541666666666
+   "complete": 0.9713541666666666,
+   "mean_note_tokens": 2301.5989583333335
   },
   "locked_in_if_submitted": {
    "keep | visible": 0.2916666666666667,
