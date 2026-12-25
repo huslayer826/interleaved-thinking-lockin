@@ -1,0 +1,10 @@
+\begin{abstract}
+Tool-using reasoning agents often preserve their earlier reasoning traces across tool calls so they do not lose intermediate facts.
+Yet those same traces also carry early hypotheses that later tool outputs can overturn.
+We separate these two roles in a pre-registered five-turn crossover study where we independently vary whether earlier tool results remain visible, are removed, or are replaced by short fact-only notes written in an isolated call, and whether earlier reasoning is kept or stripped.
+On a held-out split of 96 support tickets (4,608 episodes per model), two tool-trained open reasoning models from distinct architectures---gpt-oss-20b (native template) and Nemotron-Nano-9B-v2 (hybrid Mamba-2/Transformer, off-template)---exhibit the predicted crossover.
+When old tool results are removed, keeping reasoning carries needed parameters (\GptDMemoryOkKeepMinusStripRemovedAll{}~pp on gpt-oss-20b; \NemoDMemoryOkKeepMinusStripRemovedAll{}~pp on Nemotron-Nano-9B-v2).
+When old results are visible or summarized in notes and a live check contradicts earlier telemetry, keeping reasoning causes belief lock-in: transplanting reasoning written under the opposite telemetry shifts target accuracy by \GptDTargetCorrectTransplantMinusKeepAllAgree{}~pp under agreement and \GptDTargetCorrectTransplantMinusKeepAllConflict{}~pp under conflict on gpt-oss-20b (\NemoDTargetCorrectTransplantMinusKeepAllAgree{} and \NemoDTargetCorrectTransplantMinusKeepAllConflict{}~pp on Nemotron-Nano-9B-v2).
+Once isolated notes hold the facts, stripping reasoning beats keeping it on both models (conflict success \GptStripNoteConflictSuccess\% vs.\ \GptKeepNoteConflictSuccess\% on gpt-oss-20b; \NemoStripNoteConflictSuccess\% vs.\ \NemoKeepNoteConflictSuccess\% on Nemotron-Nano-9B-v2), outperforming both keep-all and strip-all without notes.
+Three non-tool-trained or smaller reasoning models (Olmo-3-7B-Think, Phi-4-reasoning, and DeepSeek-R1-Distill-Llama-8B) failed to complete the five-turn loop on development checks under greedy decoding, so generality across three or more families remains open.
+\end{abstract}

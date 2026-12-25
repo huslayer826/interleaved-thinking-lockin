@@ -1,5 +1,10 @@
 # Gate P3-G1 Final Verdict — FAIL
 
+> **Correction (24 Dec 2026).** This report calls the +11.0 pp refuting-turn gap "belief lock-in". The scored
+> lock-in rate does not support that: it was 3.9% with reasoning kept and 3.1% with it stripped
+> (`results/p3_g1/gpt-oss-20b/gpt-oss-20b_turn2_summary.json`). The accuracy gap is real, but most failures
+> were something other than choosing the old hypothesis. The FAIL verdict is unchanged.
+
 - **Date (ET)**: 2026-12-19 23:15 ET (before Gate P3-G1 deadline `2026-12-23 12:00 ET`)
 - **Paper 3 Working Title**: *The Interleaved-Thinking Paradox: Why Keeping Past Reasoning Causes Belief Lock-In When Tools Contradict the Plan — and Surprise-Gated Thought Eviction (SGTE)*
 - **Gate P3-G1 Verdict**: **FAIL** (GPU work stopped immediately per Step 7 protocol; awaiting Omar's decision)

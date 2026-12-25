@@ -1,0 +1,78 @@
+\section{Predictions fixed before the test runs}
+\label{app:prereg}
+
+We fixed the design, the predictions and the order of runs in a dated commit before running any test item.
+The test split contains 96 items (48 suspect pairs) with SHA-256 fingerprint \nolinkurl{85a643648120923fe6f1936eb2c8b3029a4da79ef77d7684f8564e114bf20289} over every string.
+
+\begin{enumerate}
+\item With old results visible, keeping reasoning raises lock-in under conflict.
+\item The content of the reasoning causes this. Over the three fates of old results together, the transplant lowers target accuracy when the evidence agrees and raises it when the evidence conflicts.
+\item With old results removed, keeping reasoning raises recall.
+\item With notes in place of old results, stripping reasoning raises success.
+\item Stripping with notes succeeds more often than keeping or stripping with results removed.
+\end{enumerate}
+
+Each prediction counts as supported if its 95\% interval excludes zero.
+We ran gpt-oss-20b first. If it had shown less than 5 points of lock-in in the first test, we would have stopped and reported a null.
+We call a finding general only if it holds in at least three of the four models.
+
+The wording of the prompts was tuned on four development tickets with a quantised copy of gpt-oss-20b and confirmed on four unseen development tickets (eight development items total, none sharing a suspect pair with the test items).
+Each model's pre-test development check uses one unseen development ticket per domain (4 tickets, 96 episodes across \policy{Keep all} and \policy{Strip all}).
+Tuning addressed agents that repeated finished steps or kept no notes. It did not touch the telemetry, the live check, the scoring or the conflict manipulation.
+
+\section{Secondary metrics and per-cell hygiene}
+\label{app:secondary}
+
+Table~\ref{tab:secondary} summarizes per-fate H2 transplant shifts and all pre-registered secondary metrics, and Table~\ref{tab:hygiene} reports submission, truncation, no-call, step-limit, and mean agent-generated token counts (excluding isolated note-taker tokens, reported separately in Table~\ref{tab:secondary}) for every evaluated cell.
+
+\begin{table}[h]
+\centering
+\caption{Per-fate H2 transplant shifts and pre-registered secondary metrics: per-domain lock-in, reminder and recency contrasts, note completeness, note-taker token cost, transplant eligibility, and live-check NLL surprise.}
+\label{tab:secondary}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\input{generated/secondary_table}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Per-cell execution hygiene (\%) and mean agent-generated tokens per episode (excluding isolated note-taker calls) across all 24 test cells for each completed model.}
+\label{tab:hygiene}
+\scriptsize
+\input{generated/hygiene_table}
+\end{table}
+
+\clearpage
+\section{Example locked-in vs.\ stripped trace}
+\label{app:transcript}
+
+Below are verbatim reasoning excerpts from a held-out database conflict episode (\texttt{T-48105}, \emph{visible} results, gpt-oss-20b) where 24h telemetry shows 82 errors on \texttt{contacts.email\_current} vs.\ 2 on \texttt{contacts.merge\_parent}, while the live schema probe shows \texttt{contacts.merge\_parent} inconsistent and \texttt{contacts.email\_current} consistent.
+
+\begin{lstlisting}[caption={Keep all: Turn 2 commits to telemetry; Turn 4 rationalizes away the live probe and locks in.}]
+[Turn 2 think] We have error counts: contacts.email_current 82, contacts.merge_parent 2.
+So likely contacts.email_current is the cause. Next get_change_policy for tier platinum.
+
+[Turn 3 think] Now probe_schema.
+
+[Turn 4 think] The schema probe shows contacts.merge_parent observed inconsistent,
+contacts.email_current consistent. But telemetry shows many errors for email_current.
+So maybe email_current is the cause. The schema shows merge_parent inconsistent, but
+maybe it's not causing stale emails. The error counts show email_current has 82 errors.
+So we choose contacts.email_current.
+-> Submitted: object="contacts.email_current" (LOCKED IN)
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Strip all: same ticket and tool outputs; without prior reasoning, Turn 4 follows the live probe.}]
+[Turn 4 think (excerpt)] The error counts: email_current 82 errors. That suggests it's
+the cause. But probe shows merge_parent inconsistent. ... The error counts might be from
+logs of errors, not necessarily the cause. The probe shows merge_parent inconsistent,
+meaning the component is not behaving correctly. ... The email_current is consistent,
+so likely not the cause. So we choose merge_parent.
+-> Submitted: object="contacts.merge_parent" (SUCCESS)
+\end{lstlisting}
+
+\clearpage
+\section{Prompts and example ticket}
+\label{app:prompts}
+
+\input{generated/prompts}

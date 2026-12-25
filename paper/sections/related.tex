@@ -1,0 +1,25 @@
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Keeping or dropping reasoning in agents.} Studies that compare agents with and without their earlier reasoning disagree on the sign of the effect.
+\citet{wisznia2026think} find that dropping it costs four models 9 to 23 points on HotpotQA, yet lifts gpt-oss-20b on ScienceWorld from 3 to 20 solved tasks out of 88.
+\citet{preserve2026} report gains of 2 to 5 points from retaining it in multi-turn tool calling, and \citet{minimax2026m2} build their agent around it.
+\citet{wang2026forget} come closest to our question. They compress reasoning in long agent runs and conclude that it is most valuable while it is the only reliable carrier of derived task state.
+We test that idea by direct manipulation, setting what else in the context holds the facts.
+We also measure the opposite force, which their analysis leaves out: the same reasoning can carry a belief that new evidence has overturned.
+
+\paragraph{Stale reasoning against new evidence.} \citet{li2026conflict} cross versions of the evidence with the reasoning traces written from each, in multi-hop question answering without tools.
+Models that continue a stale trace repeat its conclusion in 65.6\% to 87.0\% of conflicts, and a separate answer call follows the evidence far more often.
+\citet{zhang2026trace} study visual reasoning in which the trace is the only memory of earlier frames, and edit out the stale parts.
+\citet{rlvr2026} observe that agents carry stale beliefs into later turns after failed actions.
+We study agents that gather their own evidence over several tool calls. We pair each conflict with a matched agreement that uses the same text, and score belief and memory separately.
+
+\paragraph{Anchoring on earlier outputs.} Models rely too much on their own early answers in conversation \citep{laban2025lost} and struggle to correct themselves without outside feedback \citep{huang2023selfcorrect}.
+\citet{ho2026ac3} remove this pollution with an analyzer that never sees the assistant's earlier turns.
+Our notes follow the same principle, since their writer never sees the agent's reasoning.
+
+\paragraph{Faithfulness.} Written reasoning does not always reflect what drives an answer \citep{turpin2023unfaithful,lanham2023faithfulness,chen2025reasoning}.
+The transplant test asks the converse question: whether reasoning that stays in the context changes later decisions.
+
+\paragraph{Context management.} Other methods train or prompt models to compress tool results \citep{kariyappa2026sidequest} or reasoning blocks \citep{kontonis2026memento}, or to separate computation from memory \citep{ding2026commitment}.
+Our notes are a probe of what is worth keeping, not a compression method.

@@ -1,0 +1,46 @@
+\section{Setup}
+\label{sec:setup}
+
+\paragraph{Task.} Each item is a support ticket that names two suspect components, exactly one of which is the cause.
+The agent opens the incident, reads telemetry for the last 24 hours, looks up a change policy, runs a live check, and submits one fix.
+The fix needs the right component, a parameter computed from four numbers spread over the first three tool results, an approval code from the telemetry, and a revision token from the live check.
+The system prompt states that telemetry can lag and that the live check decides which component is the cause.
+There are 96 test items built from 48 suspect pairs in four domains: code, databases, web APIs and configuration.
+
+\paragraph{Evidence.} Telemetry points to one suspect, and the live check shows one suspect failing.
+We cross the two, so that they \emph{agree} in half of the episodes and \emph{conflict} in the other half.
+Every live-check text appears equally often in both halves.
+The text of the check therefore says nothing about whether it contradicts what came before, and only the agent's own history can make it a surprise.
+
+\paragraph{Old tool results.} Agent harnesses often drop old tool output to save space. We compare three cases.
+In \emph{visible}, all results stay in the context.
+In \emph{removed}, only the latest result stays, and a placeholder marks each older one.
+In \emph{notes}, the placeholder also holds a short note of the values in the result.
+The same model writes each note in a separate call that sees the task and that one result, but none of the agent's reasoning.
+The system prompt tells the agent what happens to old results, in the same words under every policy below.
+
+\paragraph{Earlier reasoning.} A policy decides what survives of the agent's reasoning from earlier turns.
+\policy{Keep all} and \policy{Strip all} keep or remove all of it. \policy{Keep last} keeps only the latest block.
+\policy{Keep + reminder} keeps everything and adds an instruction to trust new results over old reasoning.
+The tools are the same in every cell.
+
+\paragraph{Transplant.} To test whether the \emph{content} of the reasoning matters, rather than its presence, we rerun the final decision with the agent's reasoning replaced by the reasoning the same model wrote for the same ticket when telemetry pointed to the other suspect.
+All numbers and codes are the same in both versions, so the transplant changes the belief and leaves the facts alone.
+
+\paragraph{Scoring.} We score belief and memory separately.
+\emph{Target accuracy} is 1 if the submitted component matches the live-check suspect (regardless of the change string or numeric fields).
+An episode is \emph{locked in} if the evidence conflicts and the agent submits the suspect that telemetry pointed to.
+\emph{Recall} is 1 if both the computed parameter and the approval code are right.
+\emph{Success} requires every submitted field (component, change, parameter, approval code, and revision token) to be right.
+Episodes that end without a submission score 0 on target accuracy, recall, and success, and never count as lock-in; we report their share for every cell.
+For the \emph{notes} fate, \emph{note completeness} checks whether each distinct note (384 per model) matches a strict \texttt{name=value} regex for every required field from that tool result.
+For the \emph{live-check surprise} probe, we compute the mean per-token negative log-likelihood over the live-check JSON response tokens on canonical episodes eligible for transplant under both priors.
+
+\paragraph{Models.} We pre-registered four open reasoning models from different developers: gpt-oss-20b (\texttt{openai/gpt-oss-20b}, \citealt{openai2025gptoss}), Olmo-3-7B-Think (\texttt{allenai/Olmo-3-7B-Think}, \citealt{olmo2025olmo3}), Nemotron-Nano-9B-v2 (\texttt{nvidia/NVIDIA-Nemotron-Nano-9B-v2}, bf16, \citealt{nvidia2025nemotron}) and Phi-4-reasoning (\texttt{microsoft/Phi-4-reasoning}, bf16, \citealt{abdin2025phi4}), and also tested DeepSeek-R1-Distill-Llama-8B (\texttt{deepseek-ai/DeepSeek-R1-Distill-Llama-8B}, bf16, \citealt{deepseek2025r1}) as an exploratory replacement.
+gpt-oss-20b and Olmo-3-7B-Think run in their own chat templates, which keep earlier reasoning inside a tool loop; the remaining templates drop it, so we assemble those prompts by hand from the models' own special tokens (e.g.\ Nemotron's \texttt{<SPECIAL\_10>}/\texttt{<SPECIAL\_11>}/\texttt{<SPECIAL\_12>} and \texttt{<TOOLCALL>}/\texttt{<TOOL\_RESPONSE>} tags) and mark them as off-template.
+All models decode greedily in vLLM 0.35.0 \citep{kwon2023vllm} up to 4,096 tokens per turn and 10 turns per episode (gpt-oss-20b on an L4 GPU; Nemotron-Nano-9B-v2 initialized on an L4 and resumed from its exact greedy cache on an A100-40GB GPU).
+Only gpt-oss-20b and Nemotron-Nano-9B-v2 completed the five-turn tool loop on the development check; the other three failed development checks without submitting (Section~\ref{sec:results}) and were not run on the test split.
+
+\paragraph{Statistics.} Effects are paired differences on the same item and evidence, with 95\% percentile cluster-bootstrap intervals (10,000 resamples over the 48 suspect pairs).
+For H2, pairing requires both recipient and donor episodes to follow the canonical four-step call order.
+Hypotheses, thresholds and the order of runs were fixed before any test item was run (Appendix~\ref{app:prereg}).
