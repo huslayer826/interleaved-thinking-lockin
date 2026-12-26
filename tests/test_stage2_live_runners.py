@@ -278,3 +278,103 @@ esac
     assert "gone_streak=1/3" in sup2_log and "gone_streak=2/3" in sup2_log and "gone_streak=3/3" in sup2_log
     assert "SESSION_GONE it-ow-l4-fake" in sup2_log
 
+
+def test_colab_e3_driver_combined_setup_and_start_num(tmp_path: Path) -> None:
+    """Verify driver starts at r2, launches supervisor with exact caps, and runs combined setup && venv python."""
+    import os
+    import time
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+
+    # Fake `pmset` returning AC Power and fake `colab` recording every invocation.
+    fake_pmset = bin_dir / "pmset"
+    fake_pmset.write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    fake_pmset.chmod(0o755)
+
+    fake_colab = bin_dir / "colab"
+    fake_colab.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state_dir}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config|-c) shift 2 ;;
+    --logtostderr) shift 1 ;;
+    *) break ;;
+  esac
+done
+cmd="$1"; shift
+echo "CMD:$cmd $*" >> "$STATE/calls.log"
+case "$cmd" in
+  usage)
+    echo "Current balance: 822.31 compute units"
+    echo "Active assignments: 0"
+    exit 0
+    ;;
+  new)
+    touch "$STATE/allocated"
+    echo "[colab] Session READY."
+    exit 0
+    ;;
+  sessions)
+    if [ -f "$STATE/allocated" ]; then
+      echo "it-ow-l4-1226r2  RUNNING"
+    else
+      echo "No active sessions"
+    fi
+    exit 0
+    ;;
+  upload)
+    exit 0
+    ;;
+  exec)
+    cat >> "$STATE/exec_stdin.log"
+    echo "---" >> "$STATE/exec_stdin.log"
+    exit 0
+    ;;
+  stop)
+    rm -f "$STATE/allocated"
+    exit 0
+    ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake_colab.chmod(0o755)
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["E3_DRIVER_LOG"] = str(tmp_path / "drv.log")
+    env["E3_DRIVER_PIDFILE"] = str(tmp_path / "drv.pid")
+    env["E3_STATEFILE"] = str(tmp_path / "state.txt")
+    env["SUPERVISOR_LOG"] = str(tmp_path / "sup.log")
+    env["SUPERVISOR_PIDFILE"] = str(tmp_path / "sup.pid")
+
+    cutoff = int(time.time()) + 300
+    r = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e3_driver.sh"), str(cutoff), "7980", "7.7", "5", "2"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0
+    # Stop the spawned mock supervisor cleanly after checking state.
+    sup_pid_file = tmp_path / "sup.pid"
+    if sup_pid_file.exists():
+        try:
+            os.kill(int(sup_pid_file.read_text().strip()), 15)
+        except Exception:
+            pass
+
+    drv_log = (tmp_path / "drv.log").read_text(encoding="utf-8")
+    exec_log = (state_dir / "exec_stdin.log").read_text(encoding="utf-8")
+    assert "session=it-ow-l4-1226r2" in drv_log
+    assert "max_sec=7980 max_units=7.7" in drv_log
+    assert "RUNNING colab_setup.sh" not in drv_log
+    assert "bash scripts/colab_setup.sh && /content/venv/bin/python scripts/stage2/run_e3_live.py" in exec_log
+
+

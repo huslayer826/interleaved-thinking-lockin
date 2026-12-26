@@ -11,7 +11,7 @@
 #   - Uploads saved `cache.jsonl` + `e3_1_swap.jsonl.gz` so E3 skips `e3_1_swap` and resumes cleanly.
 #
 # Usage:
-#   nohup bash scripts/stage2/colab_e3_driver.sh [cutoff_epoch] [max_sec] [max_units] [space_sec] </dev/null >/dev/null 2>&1 &
+#   nohup bash scripts/stage2/colab_e3_driver.sh [cutoff_epoch] [max_sec] [max_units] [space_sec] [start_try] </dev/null >/dev/null 2>&1 &
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -24,20 +24,21 @@ CUTOFF_EPOCH="${1:-$DEFAULT_CUTOFF}"
 MAX_SEC="${2:-8400}"
 MAX_UNITS="${3:-8}"
 SPACE_SEC="${4:-330}"
+START_TRY="${5:-1}"
 
 mkdir -p "$ROOT/.aris/local" "$ROOT/results/stage2_raw/e3_gpt-oss-20b"
-LOG="$ROOT/.aris/local/e3_driver.log"
-PIDFILE="$ROOT/.aris/local/e3_driver.pid"
-STATEFILE="$ROOT/.aris/local/e3_active_session.txt"
+LOG="${E3_DRIVER_LOG:-$ROOT/.aris/local/e3_driver.log}"
+PIDFILE="${E3_DRIVER_PIDFILE:-$ROOT/.aris/local/e3_driver.pid}"
+STATEFILE="${E3_STATEFILE:-$ROOT/.aris/local/e3_active_session.txt}"
 echo "$$" > "$PIDFILE"
 
 log() {
   printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"
 }
 
-log "DRIVER_STARTED pid=$$ cutoff_epoch=$CUTOFF_EPOCH max_sec=$MAX_SEC max_units=$MAX_UNITS space_sec=$SPACE_SEC"
+log "DRIVER_STARTED pid=$$ cutoff_epoch=$CUTOFF_EPOCH max_sec=$MAX_SEC max_units=$MAX_UNITS space_sec=$SPACE_SEC start_try=$START_TRY"
 
-TRY=0
+TRY=$((START_TRY - 1))
 while true; do
   NOW=$(date +%s)
   if [ "$NOW" -ge "$CUTOFF_EPOCH" ]; then
@@ -109,14 +110,23 @@ while true; do
       fi
     done
 
-    # 4. Run colab_setup.sh on the VM.
-    log "RUNNING colab_setup.sh on $SESS"
-    bash "$ROOT/scripts/stage2/colab_s2.sh" exec "$SESS" "bash /content/itlock/scripts/colab_setup.sh" 300 >> "$LOG" 2>&1 || true
-
-    # 5. Start E3 detached on the VM (skips completed e3_1_swap, runs remaining 5 sub-studies).
-    log "STARTING run_e3_live.py on $SESS"
-    bash "$ROOT/scripts/stage2/colab_s2.sh" start "$SESS" e3_gpt20b \
-      "python3 scripts/stage2/run_e3_live.py --model gpt-oss-20b --split test --studies e3_1_swap e3_4_cueswap e3_3_stress e3_2_wait e3_2_effort e3_3_sampling --stage1-episodes /content/inputs/episodes.jsonl.gz --effort medium --max-model-len 16384 --gpu-mem 0.90 --max-tokens 4096 --max-steps 8 --out /content/out/e3_gpt-oss-20b" >> "$LOG" 2>&1 || true
+    # 4. Launch setup + E3 as ONE detached VM job (never blocks colab_cli.lock; uses explicit venv python;
+    #    E3 runs ONLY if colab_setup.sh succeeds; all setup + E3 logs land in /content/out/e3_gpt20b.log).
+    log "STARTING detached setup + run_e3_live.py on $SESS"
+    REMOTE_CMD="bash scripts/colab_setup.sh && /content/venv/bin/python scripts/stage2/run_e3_live.py --model gpt-oss-20b --split test --studies e3_1_swap e3_4_cueswap e3_3_stress e3_2_wait e3_2_effort e3_3_sampling --stage1-episodes /content/inputs/episodes.jsonl.gz --effort medium --max-model-len 16384 --gpu-mem 0.90 --max-tokens 4096 --max-steps 8 --out /content/out/e3_gpt-oss-20b"
+    STARTED_OK=0
+    for s_try in 1 2 3; do
+      if bash "$ROOT/scripts/stage2/colab_s2.sh" start "$SESS" e3_gpt20b "$REMOTE_CMD" >> "$LOG" 2>&1; then
+        STARTED_OK=1
+        break
+      fi
+      log "WARN: start attempt $s_try failed on $SESS; retrying in 5s"
+      sleep 5
+    done
+    if [ "$STARTED_OK" -ne 1 ]; then
+      log "ERROR: failed to launch detached job on $SESS after 3 attempts; stopping VM cleanly"
+      bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$SESS" >> "$LOG" 2>&1 || true
+    fi
 
     log "DRIVER_HANDOFF_COMPLETE sess=$SESS sup_pid=$SUP_PID"
     rm -f "$PIDFILE"
