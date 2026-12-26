@@ -104,10 +104,31 @@ case "${1:-}" in
     ls -la "$ldir"
     ;;
   pullfile)
-    sess="$2"; rfile="$3"; lfile="$4"; own "$sess"
+    sess="$2"; rfile="$3"; lfile="$4"; min_bytes="${5:-0}"; own "$sess"
     mkdir -p "$(dirname "$lfile")"
-    c_to 180 download -s "$sess" "$rfile" "${lfile}.part"
-    mv "${lfile}.part" "$lfile"
+    part="${lfile}.part.$$"
+    rm -f "$part"
+    c_to 180 download -s "$sess" "$rfile" "$part"
+    if [ ! -f "$part" ]; then
+      echo "download missing temp file: $part" >&2
+      exit 1
+    fi
+    psize=$(stat -f '%z' "$part" 2>/dev/null || stat -c '%s' "$part" 2>/dev/null || echo 0)
+    if [ "${psize:-0}" -lt "${min_bytes:-0}" ]; then
+      echo "truncated download for $lfile: got ${psize} < expected ${min_bytes}" >&2
+      rm -f "$part"
+      exit 1
+    fi
+    case "$lfile" in
+      *.gz)
+        if ! gzip -t "$part" 2>/dev/null; then
+          echo "corrupt gzip download for $lfile" >&2
+          rm -f "$part"
+          exit 1
+        fi
+        ;;
+    esac
+    mv -f "$part" "$lfile"
     ;;
   pushfile)
     sess="$2"; lfile="$3"; rfile="$4"; own "$sess"
@@ -119,14 +140,20 @@ case "${1:-}" in
   stop)
     own "$2"
     c_to 60 stop -s "$2"
-    c_to 45 usage | tail -3
+    c_to 45 usage | tail -3 || true
+    ;;
+  balance)
+    c_to 45 usage | sed -n 's/.*balance: \([0-9.]*\).*/\1/p' | head -1
+    ;;
+  sessions)
+    c_to 45 sessions
     ;;
   status)
     c_to 45 usage | tail -3
     c_to 45 sessions | tail -8
     ;;
   *)
-    echo "usage: $0 {new|push|exec|start|poll|pull|pullfile|stop|status} ..." >&2
+    echo "usage: $0 {new|push|exec|start|poll|pull|pullfile|pushfile|stop|balance|sessions|status} ..." >&2
     exit 2
     ;;
 esac

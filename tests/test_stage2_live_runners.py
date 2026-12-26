@@ -152,3 +152,129 @@ def test_run_e4_whitebox_offline_dry_run(tmp_path: Path) -> None:
     data = json.loads(out_json.read_text(encoding="utf-8"))
     assert data["checked_conflict_episodes"] == 4
     assert data["telemetry_span_found_rate"] == 1.0
+
+
+def test_colab_supervisor_fault_injection(tmp_path: Path) -> None:
+    """Verify supervisor survives failed `sessions` & missed heartbeats, guards downloads, and stops at cap."""
+    import os
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    local_out = tmp_path / "local_out"
+    local_out.mkdir()
+    # Seed an existing valid cache.jsonl to verify truncated download never overwrites it.
+    (local_out / "cache.jsonl").write_text("existing_good_line\n", encoding="utf-8")
+
+    # Fake `colab` CLI:
+    # - `usage` always succeeds (824.82)
+    # - `sessions` FAILS on calls 1..3 (simulating VPN drop!) and returns live session on calls 4+
+    # - `exec` FAILS on calls 1..6 (simulating >5 missed heartbeats!) -> must NOT exit early!
+    # - `download` writes a truncated 3-byte file (must be rejected by size check!)
+    # - `stop` records STOP_CALLED
+    fake_colab = bin_dir / "colab"
+    fake_colab.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state_dir}"
+# Skip global options (--config X, -c X)
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config|-c) shift 2 ;;
+    *) break ;;
+  esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage)
+    echo "Current balance: 824.82 compute units"
+    exit 0
+    ;;
+  sessions)
+    n=$(cat "$STATE/sess_n" 2>/dev/null || echo 0)
+    n=$((n + 1)); echo "$n" > "$STATE/sess_n"
+    if [ "$n" -le 3 ]; then
+      echo "network error" >&2
+      exit 1
+    fi
+    echo "it-ow-l4-fake  RUNNING"
+    exit 0
+    ;;
+  exec)
+    n=$(cat "$STATE/exec_n" 2>/dev/null || echo 0)
+    n=$((n + 1)); echo "$n" > "$STATE/exec_n"
+    echo "exec_fail_$n" >&2
+    exit 1
+    ;;
+  download)
+    # Write a truncated 3-byte file to dst ($4 after -s sess src dst)
+    dst="${{@: -1}}"
+    printf "bad" > "$dst"
+    exit 0
+    ;;
+  stop)
+    echo "STOP_CALLED $*" > "$STATE/stopped"
+    exit 0
+    ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake_colab.chmod(0o755)
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["SUPERVISOR_LOG"] = str(tmp_path / "sup.log")
+    env["SUPERVISOR_PIDFILE"] = str(tmp_path / "sup.pid")
+
+    # 1. Test truncated pullfile rejects 3-byte download and preserves existing cache.jsonl.
+    r_pull = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_s2.sh"), "pullfile", "it-ow-l4-fake", "/remote/cache.jsonl", str(local_out / "cache.jsonl"), "100"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert r_pull.returncode != 0
+    assert (local_out / "cache.jsonl").read_text(encoding="utf-8") == "existing_good_line\n"
+
+    # 2. Run supervisor with max_sec=6, poll_sec=1:
+    #    - Survives 3 failed `sessions` calls (does NOT log SESSION_GONE!)
+    #    - Survives >=6 failed `exec` heartbeats (does NOT exit code 3!)
+    #    - Hits max_sec=6 and calls `colab stop -s it-ow-l4-fake` cleanly!
+    r_sup = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_supervisor.sh"), "it-ow-l4-fake", "e3", "/content/out/e3", str(local_out), "6", "8", "1"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r_sup.returncode == 0
+    sup_log = (tmp_path / "sup.log").read_text(encoding="utf-8")
+    assert "SESSION_GONE" not in sup_log
+    assert "sessions check failed" in sup_log
+    assert "misses=6" in sup_log or "misses=5" in sup_log
+    assert "max_seconds_reached" in sup_log
+    assert (state_dir / "stopped").exists()
+
+    # 3. Also test that 3 consecutive successful `sessions` omitting the session DOES trigger SESSION_GONE.
+    fake_colab.write_text(
+        fake_colab.read_text(encoding="utf-8").replace('echo "it-ow-l4-fake  RUNNING"', 'echo "No active sessions"'),
+        encoding="utf-8",
+    )
+    (state_dir / "sess_n").write_text("10", encoding="utf-8")
+    env["SUPERVISOR_LOG"] = str(tmp_path / "sup2.log")
+    r_sup2 = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_supervisor.sh"), "it-ow-l4-fake", "e3", "/content/out/e3", str(local_out), "30", "8", "1"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert r_sup2.returncode == 0
+    sup2_log = (tmp_path / "sup2.log").read_text(encoding="utf-8")
+    assert "gone_streak=1/3" in sup2_log and "gone_streak=2/3" in sup2_log and "gone_streak=3/3" in sup2_log
+    assert "SESSION_GONE it-ow-l4-fake" in sup2_log
+
