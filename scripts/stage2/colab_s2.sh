@@ -11,6 +11,7 @@
 #   start <session> <tag> <bash_cmd>
 #   poll <session> <tag>
 #   pull <session> <remote_dir> <local_dir>
+#   pullfile <session> <remote_file> <local_file>
 #   stop <session>
 #   status
 set -euo pipefail
@@ -26,10 +27,13 @@ else
   OAUTH="${COLAB_OAUTH:-}"
 fi
 
-c() {
-  local extra=()
-  [ -n "$OAUTH" ] && extra+=(-c "$OAUTH")
-  colab --config "$CFG" "${extra[@]}" "$@"
+c_to() {
+  local tsec="$1"; shift
+  if [ -n "$OAUTH" ]; then
+    timeout "$tsec" colab --config "$CFG" -c "$OAUTH" "$@"
+  else
+    timeout "$tsec" colab --config "$CFG" "$@"
+  fi
 }
 
 own() {
@@ -42,33 +46,34 @@ own() {
 run_py_bash() {
   local sess="$1" cmd="$2" tsec="${3:-120}"
   own "$sess"
+  local inner_t=$((tsec > 15 ? tsec - 10 : tsec))
   local py
   py=$(python3 - "$cmd" <<'PY'
-import json, sys
+import sys
 cmd = sys.argv[1]
 print(f"import subprocess, sys; r = subprocess.run(['bash', '-lc', {cmd!r}]); sys.exit(r.returncode)")
 PY
 )
-  timeout "$tsec" colab --config "$CFG" ${OAUTH:+-c "$OAUTH"} exec -s "$sess" --timeout "$((tsec > 15 ? tsec - 10 : tsec))" <<< "$py"
+  c_to "$tsec" exec -s "$sess" --timeout "$inner_t" <<< "$py"
 }
 
 case "${1:-}" in
   new)
     gpu="$2"; sess="$3"; own "$sess"
     case "$gpu" in
-      L4|A100|G4|H100) timeout 180 c new -s "$sess" --gpu "$gpu" ;;
-      A100-80GB) timeout 180 c new -s "$sess" --gpu A100 --high-mem ;;
+      L4|A100|G4|H100) c_to 180 new -s "$sess" --gpu "$gpu" ;;
+      A100-80GB) c_to 180 new -s "$sess" --gpu A100 --high-mem ;;
       *) echo "unsupported gpu '$gpu' (use L4|A100|A100-80GB|G4|H100)" >&2; exit 2 ;;
     esac
     ;;
   push)
     sess="$2"; shift 2; own "$sess"
     git archive --format=tar.gz -o /tmp/itlock_s2_push.tgz HEAD -- itlock scripts tests pyproject.toml
-    timeout 180 c upload -s "$sess" /tmp/itlock_s2_push.tgz /content/itlock.tgz
+    c_to 180 upload -s "$sess" /tmp/itlock_s2_push.tgz /content/itlock.tgz
     moves=""
     for extra in "$@"; do
       base="$(basename "$extra")"
-      timeout 180 c upload -s "$sess" "$extra" "/content/_in_$base"
+      c_to 180 upload -s "$sess" "$extra" "/content/_in_$base"
       moves="$moves mv /content/_in_$base /content/inputs/$base &&"
     done
     run_py_bash "$sess" "mkdir -p /content/itlock /content/out /content/inputs && $moves tar xzf /content/itlock.tgz -C /content/itlock && echo $(git rev-parse HEAD) > /content/itlock/COMMIT && cat /content/itlock/COMMIT" 120
@@ -82,27 +87,32 @@ case "${1:-}" in
     ;;
   poll)
     sess="$2"; tag="$3"; own "$sess"
-    run_py_bash "$sess" "grep -aE '\[E[2345]\]|turn |wrote|DONE|EXIT|MASK VERIFICATION|Error|Traceback|SETUP_OK' /content/out/$tag.log | tail -10; nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader" 60
+    run_py_bash "$sess" "grep -aE '\[E[2345]\]|turn |wrote|DONE|EXIT|MASK VERIFICATION|Error|Traceback|SETUP_OK' /content/out/$tag.log | tail -12; nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader" 60
     ;;
   pull)
     sess="$2"; rdir="$3"; ldir="$4"; own "$sess"
     mkdir -p "$ldir"
     run_py_bash "$sess" "cd '$rdir' && tar czf /tmp/itlock_s2_out.tgz ." 180
-    timeout 240 c download -s "$sess" /tmp/itlock_s2_out.tgz /tmp/itlock_s2_out.tgz
+    c_to 240 download -s "$sess" /tmp/itlock_s2_out.tgz /tmp/itlock_s2_out.tgz
     tar xzf /tmp/itlock_s2_out.tgz -C "$ldir"
     ls -la "$ldir"
     ;;
+  pullfile)
+    sess="$2"; rfile="$3"; lfile="$4"; own "$sess"
+    mkdir -p "$(dirname "$lfile")"
+    c_to 180 download -s "$sess" "$rfile" "$lfile"
+    ;;
   stop)
     own "$2"
-    timeout 60 c stop -s "$2"
-    timeout 45 c usage | tail -3
+    c_to 60 stop -s "$2"
+    c_to 45 usage | tail -3
     ;;
   status)
-    timeout 45 c usage | tail -3
-    timeout 45 c sessions | tail -8
+    c_to 45 usage | tail -3
+    c_to 45 sessions | tail -8
     ;;
   *)
-    echo "usage: $0 {new|push|exec|start|poll|pull|stop|status} ..." >&2
+    echo "usage: $0 {new|push|exec|start|poll|pull|pullfile|stop|status} ..." >&2
     exit 2
     ;;
 esac
