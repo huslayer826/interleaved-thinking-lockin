@@ -29,11 +29,33 @@ fi
 
 c_to() {
   local tsec="$1"; shift
+  local lockdir="$ROOT/.aris/local/colab_cli.lock"
+  mkdir -p "$ROOT/.aris/local"
+  local waited=0
+  while ! mkdir "$lockdir" 2>/dev/null; do
+    # Clear stale lock if owning PID is gone.
+    local owner=""
+    [ -f "$lockdir/pid" ] && owner=$(cat "$lockdir/pid" 2>/dev/null || true)
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+      rm -rf "$lockdir" 2>/dev/null || true
+      continue
+    fi
+    sleep 1
+    waited=$((waited + 1))
+    if [ "$waited" -ge 320 ]; then
+      echo "colab_cli lock timeout after 320s (owner=${owner:-?})" >&2
+      return 124
+    fi
+  done
+  echo "$$" > "$lockdir/pid"
+  local rc=0
   if [ -n "$OAUTH" ]; then
-    timeout "$tsec" colab --config "$CFG" -c "$OAUTH" "$@"
+    timeout "$tsec" colab --config "$CFG" -c "$OAUTH" "$@" || rc=$?
   else
-    timeout "$tsec" colab --config "$CFG" "$@"
+    timeout "$tsec" colab --config "$CFG" "$@" || rc=$?
   fi
+  rm -rf "$lockdir" 2>/dev/null || true
+  return "$rc"
 }
 
 own() {
@@ -70,6 +92,14 @@ case "${1:-}" in
       L4|A100|G4|H100) c_to 180 new -s "$sess" --gpu "$gpu" ;;
       A100-80GB) c_to 180 new -s "$sess" --gpu A100 --high-mem ;;
       *) echo "unsupported gpu '$gpu' (use L4|A100|A100-80GB|G4|H100)" >&2; exit 2 ;;
+    esac
+    ;;
+  new_probe)
+    gpu="$2"; sess="$3"; tsec="${4:-75}"; own "$sess"
+    case "$gpu" in
+      L4|A100|G4|H100) c_to "$tsec" --logtostderr new -s "$sess" --gpu "$gpu" ;;
+      A100-80GB) c_to "$tsec" --logtostderr new -s "$sess" --gpu A100 --high-mem ;;
+      *) echo "unsupported gpu '$gpu'" >&2; exit 2 ;;
     esac
     ;;
   push)
