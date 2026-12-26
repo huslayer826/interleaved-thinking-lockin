@@ -1,0 +1,8 @@
+{
+  "model": "nemotron-nano-9b-v2",
+  "family": "nemotron",
+  "arch": "hybrid_mamba_transformer",
+  "checked_conflict_episodes": 32,
+  "mean_prior_think_spans": 4.0,
+  "telemetry_span_found_rate": 1.0
+}
