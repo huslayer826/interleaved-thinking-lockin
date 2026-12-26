@@ -46,10 +46,8 @@ def _ws_encode(text: str) -> list[int]:
     return list(range(len(text.split())))
 
 
-def _find_attention_modules(model: Any) -> list[Any]:
-    """Locate every softmax-attention module across pure Transformers and hybrid NemotronH SSMs."""
-    mods: list[Any] = []
-    layers = None
+def _find_decoder_layers(model: Any) -> list[Any]:
+    """Return ordered list of decoder layers across pure Transformers and hybrid NemotronH SSMs."""
     for chain in (("model", "layers"), ("backbone", "layers"), ("transformer", "h")):
         cur = model
         ok = True
@@ -60,11 +58,14 @@ def _find_attention_modules(model: Any) -> list[Any]:
                 ok = False
                 break
         if ok and cur is not None:
-            layers = list(cur)
-            break
-    if layers is None:
-        return mods
-    for layer in layers:
+            return list(cur)
+    return []
+
+
+def _find_attention_modules(model: Any) -> list[Any]:
+    """Locate every softmax-attention module across pure Transformers and hybrid NemotronH SSMs."""
+    mods: list[Any] = []
+    for layer in _find_decoder_layers(model):
         if classify_layer_module(layer) != "attention":
             continue
         if hasattr(layer, "self_attn"):
@@ -143,8 +144,12 @@ def _register_kv_mask_hooks(
     return [m.register_forward_pre_hook(_pre_hook, with_kwargs=True) for m in attn_modules]
 
 
-def _extract_logit_lens(model: Any, hidden_states: tuple[Any, ...], prior_ids: list[int], truth_ids: list[int]) -> dict[str, Any]:
-    """Project final-token hidden states at each layer through norm + lm_head."""
+def _extract_logit_lens_from_vecs(model: Any, last_tok_vecs: list[Any], prior_ids: list[int], truth_ids: list[int]) -> dict[str, Any]:
+    """Project captured final-token CPU hidden vectors `(1, D)` at each layer through norm + lm_head.
+
+    Captures only the last token per layer (~0.5 MB total vs. ~1.9 GB for full `output_hidden_states`),
+    allowing 9B hybrid SSM E4 probes to fit comfortably on a 24 GB L4 GPU.
+    """
     import torch  # type: ignore[import-not-found]
 
     lm_head = model.get_output_embeddings()
@@ -162,11 +167,12 @@ def _extract_logit_lens(model: Any, hidden_states: tuple[Any, ...], prior_ids: l
             norm = cur
             break
 
-    states = list(hidden_states[1:]) if len(hidden_states) > 1 else list(hidden_states)
+    head_device = next(lm_head.parameters()).device
+    head_dtype = next(lm_head.parameters()).dtype
     layer_logits = []
     with torch.no_grad():
-        for h in states:
-            vec = h[:, -1, :]
+        for vec_cpu in last_tok_vecs:
+            vec = vec_cpu.to(device=head_device, dtype=head_dtype)
             if norm is not None:
                 vec = norm(vec)
             layer_logits.append(lm_head(vec)[0].detach().float().cpu().numpy())
@@ -327,44 +333,70 @@ def _run_gpu(a: argparse.Namespace, spec: Any, fmt: Any, items: dict[str, Any]) 
             prompt_len = int(input_ids.shape[-1])
             target_spans = [] if mode == "text_strip" else smap.spans_for_mode(mode)
 
-            # 1. Single prefill probe pass for attention localization & logit-lens (on keep + think_body + text_strip).
+            # 1. Single memory-efficient prefill probe pass (streams last-token hidden vecs + last-4-query
+            #    attention rows to CPU on-the-fly so 9B hybrid SSM fits comfortably on 24 GB L4!).
             probe_data: dict[str, Any] = {}
             do_probe = (not a.skip_probes) and (mode in ("keep_baseline", "kv_mask_think_body", "kv_mask_think_plus_conv_buffer", "text_strip"))
             hooks = _register_kv_mask_hooks(attn_modules, target_spans, prompt_len, a.dampening_delta)
             try:
                 if do_probe:
-                    with torch.no_grad():
-                        out = model(
-                            input_ids=input_ids,
-                            output_attentions=(mode != "text_strip"),
-                            output_hidden_states=True,
-                            use_cache=False,
-                        )
-                    if mode != "text_strip" and getattr(out, "attentions", None):
-                        valid_attns = [a_t[0].detach().float().cpu().numpy() for a_t in out.attentions if a_t is not None]
-                        if valid_attns:
-                            q_slice = slice(max(0, prompt_len - 4), prompt_len)
-                            stacked = np.stack([x[:, q_slice, :] for x in valid_attns], axis=0)
-                            # Assert mask zeroing on the very first masked episode!
-                            if mode == "kv_mask_think_body" and not verified_mask_zero and smap.prior_think_body_spans:
-                                mask_bool = np.zeros((prompt_len,), dtype=bool)
-                                for s, e in smap.prior_think_body_spans:
-                                    mask_bool[s:e] = True
-                                max_leak = float(np.max(stacked[:, :, :, mask_bool]))
-                                print(f"[E4] MASK VERIFICATION ep=0 mode={mode}: max_attn_on_masked_think={max_leak:.2e}", flush=True)
-                                if max_leak > 1e-4:
-                                    raise RuntimeError(f"4D KV mask did NOT zero attention! max_leak={max_leak}")
-                                verified_mask_zero = True
-                            hloc = compute_head_commitment_scores(stacked, smap, query_slice=slice(0, stacked.shape[2]), top_k=6)
-                            probe_data["mean_think_mass"] = round(float(np.mean(hloc.head_think_mass)), 5)
-                            probe_data["mean_telemetry_mass"] = round(float(np.mean(hloc.head_telemetry_mass)), 5)
-                            probe_data["mean_live_mass"] = round(float(np.mean(hloc.head_live_mass)), 5)
-                            probe_data["top_commitment_heads"] = [list(x) for x in hloc.top_commitment_heads]
-                            probe_data["top_telemetry_heads"] = [list(x) for x in hloc.top_telemetry_heads]
-                            probe_data["top_observation_heads"] = [list(x) for x in hloc.top_observation_heads]
-                    if getattr(out, "hidden_states", None):
-                        probe_data["logit_lens"] = _extract_logit_lens(model, out.hidden_states, prior_ids, truth_ids)
-                    del out
+                    captured_vecs: list[Any] = []
+                    captured_attns: list[np.ndarray] = []
+                    probe_hooks: list[Any] = []
+                    for layer_mod in _find_decoder_layers(model):
+                        def _cap_vec(_m: Any, _inp: Any, out_l: Any) -> Any:
+                            h = out_l[0] if isinstance(out_l, tuple) else out_l
+                            if hasattr(h, "ndim") and h.ndim == 3:
+                                captured_vecs.append(h[:, -1, :].detach().cpu())
+                            return out_l
+                        probe_hooks.append(layer_mod.register_forward_hook(_cap_vec))
+
+                    if mode != "text_strip":
+                        for amod in attn_modules:
+                            def _cap_attn(_m: Any, _inp: Any, out_a: Any) -> Any:
+                                if isinstance(out_a, tuple) and len(out_a) >= 2 and out_a[1] is not None:
+                                    aw = out_a[1]
+                                    if getattr(aw, "ndim", 0) == 4:
+                                        q_tail = max(0, int(aw.shape[2]) - 4)
+                                        captured_attns.append(aw[0, :, q_tail:, :].detach().float().cpu().numpy())
+                                        # Drop full (H, L, L) tensor from GPU immediately!
+                                        return (out_a[0], None, *out_a[2:])
+                                return out_a
+                            probe_hooks.append(amod.register_forward_hook(_cap_attn))
+
+                    try:
+                        with torch.no_grad():
+                            out = model(
+                                input_ids=input_ids,
+                                output_attentions=(mode != "text_strip"),
+                                output_hidden_states=False,
+                                use_cache=False,
+                            )
+                        del out
+                    finally:
+                        for ph in probe_hooks:
+                            ph.remove()
+
+                    if mode != "text_strip" and captured_attns:
+                        stacked = np.stack(captured_attns, axis=0)
+                        if mode == "kv_mask_think_body" and not verified_mask_zero and smap.prior_think_body_spans:
+                            mask_bool = np.zeros((prompt_len,), dtype=bool)
+                            for s, e in smap.prior_think_body_spans:
+                                mask_bool[s:e] = True
+                            max_leak = float(np.max(stacked[:, :, :, mask_bool]))
+                            print(f"[E4] MASK VERIFICATION ep=0 mode={mode}: max_attn_on_masked_think={max_leak:.2e}", flush=True)
+                            if max_leak > 1e-4:
+                                raise RuntimeError(f"4D KV mask did NOT zero attention! max_leak={max_leak}")
+                            verified_mask_zero = True
+                        hloc = compute_head_commitment_scores(stacked, smap, query_slice=slice(0, stacked.shape[2]), top_k=6)
+                        probe_data["mean_think_mass"] = round(float(np.mean(hloc.head_think_mass)), 5)
+                        probe_data["mean_telemetry_mass"] = round(float(np.mean(hloc.head_telemetry_mass)), 5)
+                        probe_data["mean_live_mass"] = round(float(np.mean(hloc.head_live_mass)), 5)
+                        probe_data["top_commitment_heads"] = [list(x) for x in hloc.top_commitment_heads]
+                        probe_data["top_telemetry_heads"] = [list(x) for x in hloc.top_telemetry_heads]
+                        probe_data["top_observation_heads"] = [list(x) for x in hloc.top_observation_heads]
+                    if captured_vecs:
+                        probe_data["logit_lens"] = _extract_logit_lens_from_vecs(model, captured_vecs, prior_ids, truth_ids)
                     torch.cuda.empty_cache()
 
                 # 2. Behavioral Turn-5 generation under the exact same KV mask hook!
