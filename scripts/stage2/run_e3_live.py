@@ -578,6 +578,7 @@ def main() -> None:
     ap.add_argument("--gpu-mem", type=float, default=0.90)
     ap.add_argument("--effort", default=None)
     ap.add_argument("--sampling-per-domain", type=int, default=12)
+    ap.add_argument("--overwrite", action="store_true", help="Re-run studies even if <out>/<study>.jsonl.gz already exists.")
     ap.add_argument("--offline-mock", action="store_true", help="Run deterministic mock engine (zero GPU).")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -604,11 +605,11 @@ def main() -> None:
 
     if a.offline_mock:
         tok = None
-        cache = Stage2Cache(a.out / "cache.jsonl", _mock_generate)
+        cache = Stage2Cache(a.out / "cache.jsonl", _mock_generate, chunk=128)
     else:
         engine = Stage2VLLMEngine(spec.key, max_model_len=a.max_model_len, gpu_mem=a.gpu_mem)
         tok = engine.tok
-        cache = Stage2Cache(a.out / "cache.jsonl", engine.generate)
+        cache = Stage2Cache(a.out / "cache.jsonl", engine.generate, chunk=128)
 
     base_records: list[dict[str, Any]] = []
     if a.stage1_episodes is not None and a.stage1_episodes.exists():
@@ -624,8 +625,20 @@ def main() -> None:
     }
 
     for st in studies:
+        existing_gz = a.out / f"{st}.jsonl.gz"
+        if not a.overwrite and existing_gz.exists() and existing_gz.stat().st_size > 0:
+            try:
+                with gzip.open(existing_gz, "rt", encoding="utf-8") as fh:
+                    n_existing = sum(1 for ln in fh if ln.strip())
+                if n_existing > 0:
+                    print(f"[E3] skipping already-completed {st} ({n_existing} rows in {existing_gz.name})", flush=True)
+                    summary["results"][st] = {"skipped_existing": True, "n_rows": n_existing}
+                    (a.out / "e3_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+                    continue
+            except Exception:
+                pass
         st_t0 = time.time()
-        print(f"[E3] starting {st} ({time.time() - t0:.0f}s elapsed)", flush=True)
+        print(f"[E3] starting {st} ({time.time() - t0:.0f}s elapsed, cache_entries={len(cache.done)})", flush=True)
         if st == "e3_1_swap":
             if not base_records:
                 raise SystemExit("e3_1_swap requires --stage1-episodes with canonical keep|visible records.")
@@ -644,7 +657,10 @@ def main() -> None:
             )
         elif st == "e3_4_cueswap":
             summary["results"][st] = run_e3_4_cueswap(items, fmt, tok, cache, spec.key, a.max_tokens, a.max_steps, a.effort, a.out)
-        print(f"[E3] finished {st} in {time.time() - st_t0:.1f}s", flush=True)
+        print(f"[E3] finished {st} in {time.time() - st_t0:.1f}s (cache_entries={len(cache.done)})", flush=True)
+        summary["seconds"] = round(time.time() - t0, 1)
+        summary["reused_generations"] = cache.reused
+        (a.out / "e3_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
     summary["seconds"] = round(time.time() - t0, 1)
     summary["reused_generations"] = cache.reused

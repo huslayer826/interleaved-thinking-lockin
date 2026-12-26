@@ -51,7 +51,13 @@ run_py_bash() {
   py=$(python3 - "$cmd" <<'PY'
 import sys
 cmd = sys.argv[1]
-print(f"import subprocess, sys; r = subprocess.run(['bash', '-lc', {cmd!r}]); sys.exit(r.returncode)")
+print(
+    f"import subprocess, sys; "
+    f"r = subprocess.run(['bash', '-lc', {cmd!r}], capture_output=True, text=True); "
+    f"print(r.stdout, end=''); "
+    f"print(r.stderr, end='', file=sys.stderr); "
+    f"sys.exit(r.returncode)"
+)
 PY
 )
   c_to "$tsec" exec -s "$sess" --timeout "$inner_t" <<< "$py"
@@ -100,7 +106,15 @@ case "${1:-}" in
   pullfile)
     sess="$2"; rfile="$3"; lfile="$4"; own "$sess"
     mkdir -p "$(dirname "$lfile")"
-    c_to 180 download -s "$sess" "$rfile" "$lfile"
+    c_to 180 download -s "$sess" "$rfile" "${lfile}.part"
+    mv "${lfile}.part" "$lfile"
+    ;;
+  pushfile)
+    sess="$2"; lfile="$3"; rfile="$4"; own "$sess"
+    rdir="$(dirname "$rfile")"
+    base="$(basename "$rfile")"
+    c_to 180 upload -s "$sess" "$lfile" "/content/_up_${base}"
+    run_py_bash "$sess" "mkdir -p '$rdir' && mv '/content/_up_${base}' '$rfile' && ls -lh '$rfile'" 90
     ;;
   stop)
     own "$2"

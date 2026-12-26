@@ -91,6 +91,14 @@ def test_run_e3_live_offline_mock(tmp_path: Path) -> None:
         assert st in summary["results"]
         assert (out_dir / f"{st}.jsonl.gz").exists()
 
+    # Restart on the exact same output dir: every completed study must be skipped and cache reused cleanly!
+    res2 = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=True)
+    assert "skipping already-completed e3_1_swap" in res2.stdout
+    assert "skipping already-completed e3_4_cueswap" in res2.stdout
+    summary2 = json.loads((out_dir / "e3_summary.json").read_text(encoding="utf-8"))
+    assert summary2["results"]["e3_1_swap"]["skipped_existing"] is True
+    assert summary2["results"]["e3_4_cueswap"]["skipped_existing"] is True
+
 
 def test_run_e2_crossover_v2_offline_mock(tmp_path: Path) -> None:
     out_dir = tmp_path / "e2_mock"
