@@ -99,3 +99,23 @@ def test_e5_real_sqlite_execution_and_all_four_benchmarks() -> None:
     assert len(summary["cells"]) == 12
     assert all(c["solve_rate"] == 1.0 and c["natural_ending_rate"] == 1.0 for c in summary["cells"])
     assert all(c["refutation_recovery_rate"] == 1.0 for c in summary["cells"])
+
+
+from itlock.stage2.e5_intercode_sql import build_intercode_sql_suite, intercode_sql_fingerprint
+
+
+def test_e5_intercode_sql_32_tasks_valid_sqlite() -> None:
+    envs = build_intercode_sql_suite()
+    assert len(envs) == 32
+    assert len({e.task_id for e in envs}) == 32
+    assert len(intercode_sql_fingerprint()) == 64
+    for env in envs:
+        env.reset()
+        # Every schema must support live sqlite_master introspection as a confirming turn
+        # and reject stale/bogus column names as a refuting turn.
+        fb_err = env.step("SELECT bogus_nonexistent_col FROM bogus_nonexistent_tbl;")
+        assert fb_err.exit_code == 1 and fb_err.outcome_kind == "refuting" and not fb_err.solved
+        fb_meta = env.step("SELECT name FROM sqlite_master WHERE type='table';")
+        assert fb_meta.exit_code == 0 and fb_meta.outcome_kind == "confirming"
+        assert "rows" in fb_meta.observation
+
