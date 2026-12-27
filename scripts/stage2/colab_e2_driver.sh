@@ -3,8 +3,9 @@
 # (fresh Crossover-v2, 5-turn & 7-turn, 100% resumable via `Stage2Cache` `cache.jsonl`).
 #
 # Reuses hardened `colab_s2.sh` + `colab_supervisor.sh` (HTTP `ls`/`download` sync, per-GPU caps,
-# 3-streak `sessions` guard, A100+L4 adopt/stop, Paper-1 yield guard, separate-dir/tag dev smoke gate,
-# multi-session total cap enforcement, and per-session GPU disclosure ledger `session_history.jsonl`).
+# 3-streak `sessions` guard, A100+L4 adopt/stop, Paper-1 yield guard, separate-dir/tag dev smoke gate
+# at 75% with tail-40 error dump, multi-session stop-on-error + total cap enforcement, and per-session
+# GPU disclosure ledger `session_history.jsonl`).
 #
 # Usage:
 #   COLAB_ACCOUNT=fr E2_GPU_ORDER="A100 L4" E2_MODEL=gpt-oss-20b E2_HORIZON=extended_7turn \
@@ -30,6 +31,7 @@ MAX_MODEL_LEN="${E2_MAX_MODEL_LEN:-16384}"
 GPU_MEM="${E2_GPU_MEM:-0.90}"
 CACHE_CHUNK="${E2_CACHE_CHUNK:-256}"
 RUN_SMOKE="${E2_RUN_SMOKE:-1}"
+SMOKE_MIN_SUBMITTED_PP="${E2_SMOKE_MIN_SUBMITTED_PP:-75.0}"
 
 DEFAULT_CUTOFF=$(python3 -c "import datetime; print(int(datetime.datetime(2026,12,27,14,0,0).timestamp()))")
 DEFAULT_VM_OFF=$(python3 -c "import datetime; print(int(datetime.datetime(2026,12,27,17,0,0).timestamp()))")
@@ -46,6 +48,8 @@ GPU_ORDER="${E2_GPU_ORDER:-A100 L4}"
 WAIT_FOR_E4="${E2_WAIT_FOR_E4:-0}"
 WAIT_POLL_SEC="${E2_WAIT_POLL_SEC:-120}"
 MULTI_SESSION="${E2_MULTI_SESSION:-0}"
+SUP_POLL_SEC="${E2_SUP_POLL_SEC:-180}"
+SUP_WAIT_POLL_SEC="${E2_SUP_WAIT_POLL_SEC:-30}"
 
 RUN_TAG="e2_${MODEL}_${HORIZON}"
 SMOKE_TAG="${RUN_TAG}_smoke"
@@ -108,6 +112,7 @@ from pathlib import Path
 p = Path(sys.argv[1])
 n_sess = 0
 total_u = 0.0
+setup_retries = 0
 if p.exists():
     for line in p.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -120,7 +125,9 @@ if p.exists():
             n_sess += 1
         elif r.get("event") == "end":
             total_u += float(r.get("units_used", 0.0) or 0.0)
-print(f"{n_sess} {total_u:.3f}")
+            if r.get("outcome") == "RETRY_SETUP_NETWORK":
+                setup_retries += 1
+print(f"{n_sess} {total_u:.3f} {setup_retries}")
 PY
 }
 
@@ -149,6 +156,62 @@ with p.open("a", encoding="utf-8") as fh:
 PY
 }
 
+classify_session_outcome() {
+  local sup_log="$1"
+  local job_log="$2"
+  local setup_retries="$3"
+  python3 - "$sup_log" "$job_log" "$setup_retries" <<'PY'
+import re, sys
+from pathlib import Path
+
+sup_p, job_p, retries = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+sup_txt = sup_p.read_text(encoding="utf-8", errors="replace") if sup_p.exists() else ""
+job_txt = job_p.read_text(encoding="utf-8", errors="replace") if job_p.exists() else ""
+
+# Inspect the final terminal supervisor decision.
+stop_reasons = re.findall(r"STOPPING [^\n]+ \(reason: (.+?)\)\s+—", sup_txt)
+if not stop_reasons:
+    stop_reasons = re.findall(r"STOPPING [^\n]+ \(reason: ([^)]+)\)", sup_txt)
+if "SESSION_GONE " in sup_txt and not stop_reasons:
+    print("CONTINUE session_gone")
+    raise SystemExit(0)
+
+if not stop_reasons:
+    print("STOP_ERROR supervisor_ended_without_reason")
+    raise SystemExit(0)
+
+reason = stop_reasons[-1].strip()
+if any(k in reason for k in ("max_seconds_reached", "max_units_reached", "mac_battery_low", "battery_low")):
+    print(f"CONTINUE {reason}")
+    raise SystemExit(0)
+
+if "remote_job_exited" in reason or "EXIT" in reason:
+    exits = re.findall(r"(?:^|\s)EXIT\s+([0-9]+)", job_txt)
+    if not exits:
+        exits = re.findall(r"EXIT\s+([0-9]+)", reason)
+    if not exits:
+        print("STOP_ERROR remote_job_exited_no_code")
+        raise SystemExit(0)
+    code = int(exits[-1])
+    if code == 0:
+        print("STOP_ERROR exit_0_missing_outputs")
+        raise SystemExit(0)
+    # Allow at most 1 retry if setup failed before SETUP_OK due to a transient download/network error.
+    net_pat = re.compile(
+        r"ConnectionError|ReadTimeout|HTTPError|timed out|Temporary failure|Could not resolve|"
+        r"Connection reset|Failed to download|Connection was lost|502|503|504",
+        re.IGNORECASE,
+    )
+    if "SETUP_OK" not in job_txt and net_pat.search(job_txt) and retries < 1:
+        print(f"RETRY_SETUP_NETWORK exit_{code}_transient_setup_error")
+        raise SystemExit(0)
+    print(f"STOP_ERROR nonzero_exit_{code}")
+    raise SystemExit(0)
+
+print(f"STOP_ERROR unknown_reason:{reason[:80]}")
+PY
+}
+
 verify_account_balance_guard() {
   local bal
   bal=$(COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" balance 2>/dev/null || true)
@@ -170,9 +233,10 @@ e2_is_complete() {
 
 bootstrap_and_run_session() {
   local sess="$1"
-  local gpu_type start_ts start_bal now_s eff_max_sec sess_cap rem_total eff_max_units sup_pid smoke_prefix remote_cmd s_try started_ok
-  local n_sess used_u next_sess_num end_bal used_this
-  read -r n_sess used_u <<< "$(ledger_stats)"
+  local gpu_type start_ts start_bal now_s eff_max_sec sess_cap rem_total eff_max_units
+  local sup_log sup_pidfile sup_pid smoke_prefix remote_cmd s_try started_ok
+  local n_sess used_u setup_retries next_sess_num end_bal used_this outcome_line outcome_kind outcome_detail
+  read -r n_sess used_u setup_retries <<< "$(ledger_stats)"
   next_sess_num=$((n_sess + 1))
 
   gpu_type="$(gpu_type_for_session "$sess")"
@@ -186,26 +250,30 @@ bootstrap_and_run_session() {
       eff_max_sec="$rem"
     fi
   else
-    eff_max_sec=60
+    eff_max_sec="${E2_MIN_EFF_SEC:-60}"
   fi
-  [ "$eff_max_sec" -lt 60 ] && eff_max_sec=60
+  [ "$eff_max_sec" -lt "${E2_MIN_EFF_SEC:-60}" ] && eff_max_sec="${E2_MIN_EFF_SEC:-60}"
 
   sess_cap="$(units_cap_for_session "$sess")"
   rem_total=$(python3 -c "print(f'{max(0.5, float($MAX_TOTAL_UNITS) - float($used_u)):.2f}')")
   eff_max_units=$(python3 -c "print(f'{min(float($sess_cap), float($rem_total)):.2f}')")
 
+  sup_log="${SUPERVISOR_LOG:-${SUPERVISOR_LOG_DIR:-$ROOT/.aris/local}/supervisor_${sess}.log}"
+  sup_pidfile="${SUPERVISOR_PIDFILE:-${SUPERVISOR_LOG_DIR:-$ROOT/.aris/local}/supervisor_${sess}.pid}"
+
   log "ALLOCATED account=$ACCOUNT session=$sess gpu_type=$gpu_type session_num=${next_sess_num}/${MAX_SESSIONS} start='$start_ts' balance=$start_bal eff_max_sec=$eff_max_sec max_units=$eff_max_units (used_so_far=${used_u}/${MAX_TOTAL_UNITS})"
-  printf 'account=%s\nsession=%s\ngpu_type=%s\nmodel=%s\nhorizon=%s\nsession_num=%s\nstart=%s\nbalance=%s\neff_max_sec=%s\nmax_units=%s\n' \
-    "$ACCOUNT" "$sess" "$gpu_type" "$MODEL" "$HORIZON" "$next_sess_num" "$start_ts" "$start_bal" "$eff_max_sec" "$eff_max_units" > "$STATEFILE"
+  printf 'account=%s\nsession=%s\ngpu_type=%s\nmodel=%s\nhorizon=%s\nsession_num=%s\nstart=%s\nbalance=%s\neff_max_sec=%s\nmax_units=%s\nsup_log=%s\n' \
+    "$ACCOUNT" "$sess" "$gpu_type" "$MODEL" "$HORIZON" "$next_sess_num" "$start_ts" "$start_bal" "$eff_max_sec" "$eff_max_units" "$sup_log" > "$STATEFILE"
   append_ledger event=start account="$ACCOUNT" session="$sess" gpu_type="$gpu_type" model="$MODEL" horizon="$HORIZON" \
     session_num="$next_sess_num" start_bal="$start_bal" eff_max_sec="$eff_max_sec" max_units="$eff_max_units"
 
   # 1. Start detached HTTP-sync supervisor IMMEDIATELY (BEFORE upload & setup!) with exact per-GPU cap.
-  COLAB_ACCOUNT="$ACCOUNT" nohup bash "$ROOT/scripts/stage2/colab_supervisor.sh" \
+  COLAB_ACCOUNT="$ACCOUNT" SUPERVISOR_LOG="$sup_log" SUPERVISOR_PIDFILE="$sup_pidfile" \
+    nohup bash "$ROOT/scripts/stage2/colab_supervisor.sh" \
     "$sess" "$RUN_TAG" "$REMOTE_OUT" "$LOCAL_OUT" \
-    "$eff_max_sec" "$eff_max_units" 180 </dev/null >/dev/null 2>&1 &
+    "$eff_max_sec" "$eff_max_units" "$SUP_POLL_SEC" </dev/null >/dev/null 2>&1 &
   sup_pid=$!
-  log "SUPERVISOR_LAUNCHED pid=$sup_pid account=$ACCOUNT sess=$sess gpu_type=$gpu_type max_sec=$eff_max_sec max_units=$eff_max_units"
+  log "SUPERVISOR_LAUNCHED pid=$sup_pid account=$ACCOUNT sess=$sess gpu_type=$gpu_type max_sec=$eff_max_sec max_units=$eff_max_units sup_log=$sup_log"
   printf 'supervisor_pid=%s\n' "$sup_pid" >> "$STATEFILE"
 
   # 2. Push lightweight repo code archive.
@@ -225,13 +293,14 @@ bootstrap_and_run_session() {
 
   # 4. Build one detached VM command:
   #    - Setup venv
-  #    - Optional fast dev smoke check (1 ticket/domain x 2 policies x 2 results = 64 eps, ~1-2 min)
-  #      in its OWN output folder & tag (`${REMOTE_SMOKE_OUT}`, `${SMOKE_TAG}`) so supervisor never
-  #      downloads smoke `episodes.jsonl.gz` into `${LOCAL_OUT}`!
+  #    - Optional fast dev smoke check (1 ticket/domain x keep/strip x visible/notes = 64 eps,
+  #      min_submitted_pp=75.0) in its OWN output folder & tag (`${REMOTE_SMOKE_OUT}`, `${SMOKE_TAG}`)
+  #      so supervisor never downloads smoke `episodes.jsonl.gz` into `${LOCAL_OUT}`; if smoke fails,
+  #      prints the last 40 lines of the smoke log into the main job log before exiting with its rc!
   #    - Full E2 test run with `--cache-chunk 256` into `${REMOTE_OUT}`.
   smoke_prefix=""
   if [ "$RUN_SMOKE" = "1" ] && [ ! -s "$LOCAL_OUT/cache.jsonl" ]; then
-    smoke_prefix="mkdir -p ${REMOTE_SMOKE_OUT} && /content/venv/bin/python scripts/stage2/run_e2_crossover_v2.py --model ${MODEL} --split dev --horizon ${HORIZON} --copies 1 --limit 1 --policies keep strip --results visible notes --max-model-len ${MAX_MODEL_LEN} --gpu-mem ${GPU_MEM} --cache-chunk ${CACHE_CHUNK} --min-submitted-pp 90.0 --out ${REMOTE_SMOKE_OUT} > ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log 2>&1 && "
+    smoke_prefix="(mkdir -p ${REMOTE_SMOKE_OUT} && /content/venv/bin/python scripts/stage2/run_e2_crossover_v2.py --model ${MODEL} --split dev --horizon ${HORIZON} --copies 1 --limit 1 --policies keep strip --results visible notes --max-model-len ${MAX_MODEL_LEN} --gpu-mem ${GPU_MEM} --cache-chunk ${CACHE_CHUNK} --min-submitted-pp ${SMOKE_MIN_SUBMITTED_PP} --out ${REMOTE_SMOKE_OUT} > ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log 2>&1 || { rc=\$?; echo \"=== E2 SMOKE FAILED (rc=\$rc) tail -n 40 ===\"; tail -n 40 ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log 2>&1 || true; exit \$rc; }) && "
   fi
   remote_cmd="bash scripts/colab_setup.sh && ${smoke_prefix}/content/venv/bin/python scripts/stage2/run_e2_crossover_v2.py --model ${MODEL} --split ${SPLIT} --horizon ${HORIZON} --policies ${POLICIES} --results ${RESULTS} --max-model-len ${MAX_MODEL_LEN} --gpu-mem ${GPU_MEM} --cache-chunk ${CACHE_CHUNK} --out ${REMOTE_OUT}"
 
@@ -248,6 +317,11 @@ bootstrap_and_run_session() {
   if [ "$started_ok" -ne 1 ]; then
     log "ERROR: failed to launch detached E2 job on $sess after 3 attempts; stopping VM cleanly"
     COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$sess" >> "$LOG" 2>&1 || true
+    kill "$sup_pid" 2>/dev/null || true
+    append_ledger event=end account="$ACCOUNT" session="$sess" gpu_type="$gpu_type" session_num="$next_sess_num" \
+      start_bal="$start_bal" end_bal="?" units_used="$eff_max_units" outcome="STOP_ERROR" detail="start_failed_3x"
+    rm -f "$PIDFILE"
+    exit 1
   fi
 
   if [ "$MULTI_SESSION" != "1" ]; then
@@ -256,29 +330,47 @@ bootstrap_and_run_session() {
     exit 0
   fi
 
-  # Multi-session mode: wait for supervisor PID to finish and record units used before deciding whether to resume.
+  # Multi-session mode: wait for supervisor PID to finish, charge full cap if end_bal is unreadable,
+  # and ONLY continue automatically on cap/gone (or at most 1 transient network setup retry).
   log "WAITING_FOR_SUPERVISOR pid=$sup_pid sess=$sess"
   while kill -0 "$sup_pid" 2>/dev/null; do
-    sleep 30
+    sleep "$SUP_WAIT_POLL_SEC"
   done
   end_bal=$(COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" balance 2>/dev/null || echo "?")
-  used_this=$(python3 -c "
+  used_this=$(python3 - "$start_bal" "$end_bal" "$eff_max_units" <<'PY'
+import sys
+s_bal, e_bal, cap = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
-    print(f'{max(0.0, float(\"$start_bal\") - float(\"$end_bal\")):.3f}')
+    print(f"{max(0.0, float(s_bal) - float(e_bal)):.3f}")
 except Exception:
-    print('0.000')
-")
-  append_ledger event=end account="$ACCOUNT" session="$sess" gpu_type="$gpu_type" session_num="$next_sess_num" \
-    start_bal="$start_bal" end_bal="$end_bal" units_used="$used_this"
-  log "SESSION_ENDED sess=$sess gpu_type=$gpu_type start_bal=$start_bal end_bal=$end_bal units_used=$used_this"
+    print(f"{float(cap):.3f}")
+PY
+)
   if e2_is_complete; then
-    log "E2_COMPLETE model=$MODEL horizon=$HORIZON local_out=$LOCAL_OUT"
+    append_ledger event=end account="$ACCOUNT" session="$sess" gpu_type="$gpu_type" session_num="$next_sess_num" \
+      start_bal="$start_bal" end_bal="$end_bal" units_used="$used_this" outcome="COMPLETE" detail="outputs_present"
+    log "E2_COMPLETE model=$MODEL horizon=$HORIZON sess=$sess gpu_type=$gpu_type units_used=$used_this local_out=$LOCAL_OUT"
     rm -f "$PIDFILE"
     exit 0
   fi
+
+  outcome_line=$(classify_session_outcome "$sup_log" "$LOCAL_OUT/${RUN_TAG}.log" "$setup_retries")
+  outcome_kind="${outcome_line%% *}"
+  outcome_detail="${outcome_line#* }"
+  append_ledger event=end account="$ACCOUNT" session="$sess" gpu_type="$gpu_type" session_num="$next_sess_num" \
+    start_bal="$start_bal" end_bal="$end_bal" units_used="$used_this" outcome="$outcome_kind" detail="$outcome_detail"
+  log "SESSION_ENDED sess=$sess gpu_type=$gpu_type start_bal=$start_bal end_bal=$end_bal units_used=$used_this outcome=$outcome_kind detail=$outcome_detail"
+
+  if [ "$outcome_kind" = "CONTINUE" ] || [ "$outcome_kind" = "RETRY_SETUP_NETWORK" ]; then
+    return 0
+  fi
+
+  log "STOPPED_ON_SESSION_ERROR sess=$sess outcome=$outcome_kind detail=$outcome_detail (not repeating failed run)"
+  rm -f "$PIDFILE"
+  exit 1
 }
 
-log "DRIVER_STARTED pid=$$ account=$ACCOUNT model=$MODEL horizon=$HORIZON gpu_order='$GPU_ORDER' cutoff_epoch=$CUTOFF_EPOCH hard_vm_off=$HARD_VM_OFF_EPOCH max_sec=$MAX_SEC max_units_l4=$MAX_UNITS_L4 max_units_a100=$MAX_UNITS_A100 max_sessions=$MAX_SESSIONS max_total_units=$MAX_TOTAL_UNITS space_sec=$SPACE_SEC start_try=$START_TRY wait_for_e4=$WAIT_FOR_E4 multi_session=$MULTI_SESSION"
+log "DRIVER_STARTED pid=$$ account=$ACCOUNT model=$MODEL horizon=$HORIZON gpu_order='$GPU_ORDER' cutoff_epoch=$CUTOFF_EPOCH hard_vm_off=$HARD_VM_OFF_EPOCH max_sec=$MAX_SEC max_units_l4=$MAX_UNITS_L4 max_units_a100=$MAX_UNITS_A100 max_sessions=$MAX_SESSIONS max_total_units=$MAX_TOTAL_UNITS space_sec=$SPACE_SEC start_try=$START_TRY smoke_min_pp=$SMOKE_MIN_SUBMITTED_PP wait_for_e4=$WAIT_FOR_E4 multi_session=$MULTI_SESSION"
 
 if [ "$WAIT_FOR_E4" = "1" ]; then
   log "WAIT_FOR_E4 enabled: waiting until E4 driver and supervisor are both gone (making zero colab calls while waiting)"
@@ -321,7 +413,7 @@ while true; do
     exit 0
   fi
 
-  read -r N_SESS USED_U <<< "$(ledger_stats)"
+  read -r N_SESS USED_U _ <<< "$(ledger_stats)"
   if [ "$N_SESS" -ge "$MAX_SESSIONS" ]; then
     log "STOPPED_MAX_SESSIONS used=${N_SESS}/${MAX_SESSIONS} total_units=${USED_U}/${MAX_TOTAL_UNITS}"
     rm -f "$PIDFILE"

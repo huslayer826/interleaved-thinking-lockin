@@ -785,7 +785,8 @@ esac
     assert "ALLOCATED account=fr session=it-fr-a100-e2r1 gpu_type=A100-40GB" in log1
     assert "max_sec=10500 max_units=28.00" in log1
     assert "--limit 1 --policies keep strip --results visible notes" in exec1
-    assert "--min-submitted-pp 90.0 --out /content/out/e2_gpt-oss-20b_extended_7turn_smoke" in exec1
+    assert "--min-submitted-pp 75.0 --out /content/out/e2_gpt-oss-20b_extended_7turn_smoke" in exec1
+    assert "tail -n 40 /content/out/e2_gpt-oss-20b_extended_7turn_smoke/e2_gpt-oss-20b_extended_7turn_smoke.log" in exec1
     assert "--cache-chunk 256" in exec1
     assert '"gpu_type": "A100-40GB"' in hist1
 
@@ -813,8 +814,196 @@ esac
     log2 = (tmp_path / "e2_drv2.log").read_text(encoding="utf-8")
     exec2 = (state / "exec_stdin.log").read_text(encoding="utf-8")
     assert "UPLOADING resume file cache.jsonl (1 rows)" in log2
-    assert "--min-submitted-pp 90.0" not in exec2
+    assert "--min-submitted-pp 75.0" not in exec2
     assert "run_e2_crossover_v2.py --model gpt-oss-20b --split test --horizon extended_7turn" in exec2
+
+
+def test_colab_e2_multi_session_stop_on_error_and_cap_resume(tmp_path: Path) -> None:
+    """Verify multi-session E2 stops on non-zero EXIT 2, resumes on max_seconds_reached, and charges cap on unreadable end_bal."""
+    import os
+    import time
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "pmset").write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    (bin_dir / "pmset").chmod(0o755)
+
+    # Case A: Remote job ends with EXIT 2 (smoke gate failure) -> MUST stop after 1 session, NEVER request session 2!
+    state_a = tmp_path / "state_a"
+    state_a.mkdir()
+    out_a = tmp_path / "out_a"
+    out_a.mkdir()
+    sup_dir_a = tmp_path / "sup_a"
+    sup_dir_a.mkdir()
+    fc = bin_dir / "colab"
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state_a}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+echo "CMD:$cmd $*" >> "$STATE/calls.log"
+case "$cmd" in
+  usage)
+    echo "Current balance: 363.39 compute units"
+    if [ -f "$STATE/live" ]; then echo "Active assignments: 1"; else echo "Active assignments: 0"; fi
+    exit 0 ;;
+  new)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/new_n"
+    echo "it-fr-l4-e2r$n" > "$STATE/live"
+    echo "[colab] Session READY."; exit 0 ;;
+  sessions)
+    [ -f "$STATE/live" ] && echo "$(cat "$STATE/live")  RUNNING" || echo "No active sessions"
+    exit 0 ;;
+  download)
+    # args: -s <sess> <rfile> <lfile>
+    rfile="$3"; lfile="$4"
+    case "$rfile" in
+      *.log) printf '=== E2 SMOKE FAILED (rc=2) tail -n 40 ===\\nFAIL_SMOKE_GATE\\nEXIT 2\\n' > "$lfile" ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+  ls) echo ""; exit 0 ;;
+  upload|exec) exit 0 ;;
+  stop) rm -f "$STATE/live"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    env_a = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_ACCOUNT="fr",
+        COLAB_FR_CRED="/tmp/fake_adc.json",
+        E2_GPU_ORDER="L4",
+        E2_MODEL="gpt-oss-20b",
+        E2_HORIZON="extended_7turn",
+        E2_LOCAL_OUT=str(out_a),
+        E2_HARD_VM_OFF_EPOCH=str(int(time.time()) + 20000),
+        E2_DRIVER_LOG=str(tmp_path / "drv_a.log"),
+        E2_DRIVER_PIDFILE=str(tmp_path / "drv_a.pid"),
+        E2_STATEFILE=str(tmp_path / "st_a.txt"),
+        SUPERVISOR_LOG_DIR=str(sup_dir_a),
+        E2_MULTI_SESSION="1",
+        E2_SUP_POLL_SEC="1",
+        E2_SUP_WAIT_POLL_SEC="1",
+    )
+    ra = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 120), "60", "8.2", "1", "1"],
+        cwd=ROOT,
+        env=env_a,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert ra.returncode == 1
+    assert (state_a / "new_n").read_text().strip() == "1"
+    log_a = (tmp_path / "drv_a.log").read_text(encoding="utf-8")
+    assert "outcome=STOP_ERROR detail=nonzero_exit_2" in log_a
+    assert "STOPPED_ON_SESSION_ERROR" in log_a
+
+    # Case B: Session 1 hits max_seconds_reached AND end balance fails to read -> charges full session cap (8.2)
+    # and resumes automatically to Session 2 (which completes cleanly!).
+    state_b = tmp_path / "state_b"
+    state_b.mkdir()
+    out_b = tmp_path / "out_b"
+    out_b.mkdir()
+    sup_dir_b = tmp_path / "sup_b"
+    sup_dir_b.mkdir()
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state_b}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage)
+    fb=$(cat "$STATE/fail_bal_rem" 2>/dev/null || echo 0)
+    if [ "$fb" -gt 0 ]; then
+      echo $((fb - 1)) > "$STATE/fail_bal_rem"
+      exit 1
+    fi
+    echo "Current balance: 363.39 compute units"
+    if [ -f "$STATE/live" ]; then echo "Active assignments: 1"; else echo "Active assignments: 0"; fi
+    exit 0 ;;
+  new)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/new_n"
+    echo "it-fr-l4-e2r$n" > "$STATE/live"
+    echo "[colab] Session READY."; exit 0 ;;
+  sessions)
+    [ -f "$STATE/live" ] && echo "$(cat "$STATE/live")  RUNNING" || echo "No active sessions"
+    exit 0 ;;
+  download)
+    rfile="$3"; lfile="$4"
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 1)
+    case "$rfile" in
+      *.log)
+        if [ "$n" -eq 1 ]; then
+          printf '[E2] running turn 1...\\n' > "$lfile"
+        else
+          printf '[E2] DONE\\nEXIT 0\\n' > "$lfile"
+        fi
+        ;;
+      *e2_summary.json)
+        [ "$n" -ge 2 ] && printf '{{"ok":true}}\\n' > "$lfile" || exit 1
+        ;;
+      *episodes.jsonl.gz)
+        if [ "$n" -ge 2 ]; then
+          python3 -c 'import gzip, sys; gzip.open(sys.argv[1], "wt").write("{{}}\\n")' "$lfile"
+        else
+          exit 1
+        fi
+        ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+  ls)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 1)
+    if [ "$n" -ge 2 ]; then printf 'e2_summary.json\\nepisodes.jsonl.gz\\n'; else echo ""; fi
+    exit 0 ;;
+  upload|exec) exit 0 ;;
+  stop)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 1)
+    if [ "$n" -eq 1 ]; then echo 3 > "$STATE/fail_bal_rem"; fi
+    rm -f "$STATE/live"
+    exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    env_b = dict(
+        env_a,
+        E2_LOCAL_OUT=str(out_b),
+        E2_DRIVER_LOG=str(tmp_path / "drv_b.log"),
+        E2_DRIVER_PIDFILE=str(tmp_path / "drv_b.pid"),
+        E2_STATEFILE=str(tmp_path / "st_b.txt"),
+        SUPERVISOR_LOG_DIR=str(sup_dir_b),
+        E2_MAX_SESSIONS="3",
+        E2_MAX_TOTAL_UNITS="36",
+        E2_MIN_EFF_SEC="4",
+    )
+    # Give max_sec=4 so Session 1 hits max_seconds_reached cleanly and resumes to Session 2!
+    rb = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 120), "4", "8.2", "1", "1"],
+        cwd=ROOT,
+        env=env_b,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert rb.returncode == 0
+    assert (state_b / "new_n").read_text().strip() == "2"
+    hist_b = [json.loads(line) for line in (out_b / "session_history.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    end_rows = [r for r in hist_b if r["event"] == "end"]
+    assert len(end_rows) == 2
+    assert end_rows[0]["outcome"] == "CONTINUE"
+    assert abs(float(end_rows[0]["units_used"]) - 8.2) < 1e-6  # Unreadable end_bal charged full session cap!
+    assert end_rows[1]["outcome"] == "COMPLETE"
+
 
 
 
