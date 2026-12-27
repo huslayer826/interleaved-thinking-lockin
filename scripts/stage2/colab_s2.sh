@@ -119,7 +119,22 @@ case "${1:-}" in
     ;;
   start)
     sess="$2"; tag="$3"; cmd="$4"; own "$sess"
-    run_py_bash "$sess" "mkdir -p /content/out && cd /content/itlock && nohup env PYTHONPATH=. HF_HUB_ENABLE_HF_TRANSFER=1 PATH=/content/venv/bin:\$PATH bash -c '$cmd; echo \"EXIT \$?\"' > /content/out/$tag.log 2>&1 < /dev/null & sleep 1 && ps -ef | grep -E 'run_e|colab_setup' | grep -v grep | head -3" 90
+    py=$(python3 - "$tag" "$cmd" <<'PY'
+import sys
+tag, cmd = sys.argv[1], sys.argv[2]
+wrapped = f"{cmd}; echo \"EXIT $?\""
+print(
+    "import os, subprocess, time; "
+    "os.makedirs('/content/out', exist_ok=True); "
+    f"fh = open('/content/out/{tag}.log', 'ab', buffering=0); "
+    "env = dict(os.environ, PYTHONPATH='.', HF_HUB_ENABLE_HF_TRANSFER='1', PATH='/content/venv/bin:' + os.environ.get('PATH', '')); "
+    f"p = subprocess.Popen(['bash', '-lc', {wrapped!r}], cwd='/content/itlock', env=env, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True); "
+    "fh.close(); "
+    "print(f'STARTED_REMOTE_PID={p.pid}')"
+)
+PY
+)
+    c_to 90 exec -s "$sess" --timeout 80 <<< "$py"
     ;;
   poll)
     sess="$2"; tag="$3"; own "$sess"
@@ -177,6 +192,10 @@ case "${1:-}" in
     ;;
   sessions)
     c_to 45 sessions
+    ;;
+  ls)
+    own "$2"
+    c_to 45 ls -s "$2" "$3"
     ;;
   status)
     c_to 45 usage | tail -3

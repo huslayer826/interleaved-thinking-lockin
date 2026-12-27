@@ -207,10 +207,17 @@ case "$cmd" in
     exit 1
     ;;
   download)
-    # Write a truncated 3-byte file to dst ($4 after -s sess src dst)
+    # Fail for remote log so supervisor exercises exec fallback; write truncated 3-byte file for cache.jsonl.
+    src="${{@: -2:1}}"
     dst="${{@: -1}}"
+    if [[ "$src" == *.log ]]; then
+      exit 1
+    fi
     printf "bad" > "$dst"
     exit 0
+    ;;
+  ls)
+    exit 1
     ;;
   stop)
     echo "STOP_CALLED $*" > "$STATE/stopped"

@@ -9,8 +9,9 @@
 #      unknown and never cause early exit.
 #   2. Never exits early on missed heartbeats; keeps retrying until the wall-clock/unit/battery cap,
 #      then retries `colab stop` cleanly.
-#   3. Atomically downloads `cache.jsonl` and `*.jsonl.gz`/`*.json` via temp file + size/gzip verification
-#      so a cut-off download can never corrupt a previously saved file.
+#   3. Uses fast HTTP file API (`colab ls` + `colab download`) to read `/content/out/<tag>.log` and
+#      atomically sync `cache.jsonl` / `*.jsonl.gz` / `*.json` — works in ~1s even if the Jupyter
+#      kernel is busy, and verifies byte size >= existing local file + `gzip -t` before replacing.
 #   4. Strictly enforces `it-ow-*` / `it-fr-*` prefix and never touches any other paper's session.
 #
 # Usage:
@@ -58,30 +59,38 @@ get_balance() {
 }
 
 sync_remote_files() {
-  local listing rc
-  listing=$(bash "$ROOT/scripts/stage2/colab_s2.sh" exec "$SESS" \
-    "[ -d '$RDIR' ] && find '$RDIR' -maxdepth 1 -type f \( -name 'cache.jsonl' -o -name '*.jsonl.gz' -o -name '*.jsonl' -o -name '*.json' \) -exec stat -c '%s %n' {} + 2>/dev/null || true" 60 2>/dev/null)
+  local names rc name lpath lsize
+  names=$(bash "$ROOT/scripts/stage2/colab_s2.sh" ls "$SESS" "$RDIR" 2>/dev/null)
   rc=$?
   [ "$rc" -ne 0 ] && return 1
-  local line rsize rpath base lpath lsize min_need
-  while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    rsize="${line%% *}"
-    rpath="${line#* }"
-    case "$rsize" in ''|*[!0-9]*) continue ;; esac
-    base="$(basename "$rpath")"
-    lpath="$LDIR/$base"
+  while IFS= read -r name; do
+    name="$(printf '%s' "$name" | tr -d '\r' | xargs)"
+    [ -z "$name" ] && continue
+    case "$name" in
+      cache.jsonl|*.jsonl.gz|*.jsonl|*.json) ;;
+      *) continue ;;
+    esac
+    lpath="$LDIR/$name"
     lsize=0
     [ -f "$lpath" ] && lsize=$(stat -f '%z' "$lpath" 2>/dev/null || stat -c '%s' "$lpath" 2>/dev/null || echo 0)
-    if [ "$rsize" -gt "${lsize:-0}" ]; then
-      min_need="$rsize"
-      if bash "$ROOT/scripts/stage2/colab_s2.sh" pullfile "$SESS" "$rpath" "$lpath" "$min_need" >/dev/null 2>&1; then
-        log "SYNCED $base (${lsize} -> ${rsize} bytes)"
-      else
-        log "WARN: pullfile failed/truncated for $base (kept existing ${lsize} bytes; will retry)"
+    # Only skip re-downloading already-finished immutable `.jsonl.gz` files once present locally (>0 bytes).
+    case "$name" in
+      *.jsonl.gz)
+        if [ "${lsize:-0}" -gt 0 ]; then
+          continue
+        fi
+        ;;
+    esac
+    if bash "$ROOT/scripts/stage2/colab_s2.sh" pullfile "$SESS" "$RDIR/$name" "$lpath" "$lsize" >/dev/null 2>&1; then
+      local nsize
+      nsize=$(stat -f '%z' "$lpath" 2>/dev/null || stat -c '%s' "$lpath" 2>/dev/null || echo 0)
+      if [ "${nsize:-0}" -gt "${lsize:-0}" ]; then
+        log "SYNCED $name (${lsize} -> ${nsize} bytes)"
       fi
+    else
+      log "WARN: pullfile failed/truncated for $name (kept existing ${lsize} bytes; will retry)"
     fi
-  done <<< "$listing"
+  done <<< "$names"
   return 0
 }
 
@@ -89,7 +98,7 @@ stop_vm_cleanly() {
   local reason="$1"
   log "STOPPING $SESS (reason: $reason) — running final sync first"
   sync_remote_files || true
-  bash "$ROOT/scripts/stage2/colab_s2.sh" pullfile "$SESS" "/content/out/${TAG}.log" "$LDIR/${TAG}.log" 1 >/dev/null 2>&1 || true
+  bash "$ROOT/scripts/stage2/colab_s2.sh" pullfile "$SESS" "/content/out/${TAG}.log" "$LDIR/${TAG}.log" 0 >/dev/null 2>&1 || true
   local attempt
   for attempt in 1 2 3; do
     if bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$SESS" >> "$LOG" 2>&1; then
@@ -105,9 +114,9 @@ stop_vm_cleanly() {
   exit 0
 }
 
-START_EPOCH=$(date +%s)
-START_BAL="$(get_balance)"
-log "SUPERVISOR_STARTED pid=$$ sess=$SESS tag=$TAG rdir=$RDIR ldir=$LDIR max_sec=$MAX_SEC max_units=$MAX_UNITS poll_sec=$POLL_SEC start_bal=${START_BAL:-?}"
+START_EPOCH="${START_EPOCH_OVERRIDE:-$(date +%s)}"
+START_BAL="${START_BAL_OVERRIDE:-$(get_balance)}"
+log "SUPERVISOR_STARTED pid=$$ sess=$SESS tag=$TAG rdir=$RDIR ldir=$LDIR max_sec=$MAX_SEC max_units=$MAX_UNITS poll_sec=$POLL_SEC start_epoch=$START_EPOCH start_bal=${START_BAL:-?}"
 
 GONE_STREAK=0
 MISSES=0
@@ -140,21 +149,39 @@ while true; do
     START_BAL="$CUR_BAL"
   fi
 
-  # 2. Keep-alive ping + check remote log & GPU utilization. Never exit early on missed heartbeats!
-  PING_OUT=$(bash "$ROOT/scripts/stage2/colab_s2.sh" exec "$SESS" \
-    "echo -n 'GPU='; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null | tr '\n' ' '; echo ''; [ -f '/content/out/${TAG}.log' ] && grep -aE '\[E[2345]\]|DONE|EXIT |Error|Traceback|SETUP_OK' '/content/out/${TAG}.log' 2>/dev/null | tail -4 || echo 'LOG_PENDING'" 60 2>&1)
-  PING_RC=$?
-  if [ "$PING_RC" -eq 0 ]; then
+  # 2. Fast HTTP-based log check + incremental sync (works even if Jupyter kernel is busy!).
+  LOG_OK=0
+  if bash "$ROOT/scripts/stage2/colab_s2.sh" pullfile "$SESS" "/content/out/${TAG}.log" "$LDIR/${TAG}.log" 0 >/dev/null 2>&1; then
+    LOG_OK=1
     MISSES=0
-    ONE_LINE=$(printf '%s' "$PING_OUT" | tr '\n' ' ' | cut -c1-240)
-    log "HEARTBEAT elapsed=${ELAPSED}s bal=${CUR_BAL:-?} | $ONE_LINE"
+    PROG=$(grep -aE '\[E[2345]\]|DONE|EXIT |Error|Traceback|SETUP_OK' "$LDIR/${TAG}.log" 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-220)
+    log "HEARTBEAT elapsed=${ELAPSED}s bal=${CUR_BAL:-?} | ${PROG:-running}"
     sync_remote_files || true
-    if printf '%s\n' "$PING_OUT" | grep -qE '(^|[[:space:]])EXIT [0-9]+'; then
+    if grep -qE '(^|[[:space:]])EXIT [0-9]+' "$LDIR/${TAG}.log" 2>/dev/null; then
       stop_vm_cleanly "remote_job_exited"
     fi
   else
-    MISSES=$((MISSES + 1))
-    log "WARN: heartbeat failed rc=$PING_RC misses=$MISSES (continuing until cap or confirmation)"
+    # Fallback to lightweight exec ping if log file doesn't exist yet (or HTTP transient fail).
+    PING_OUT=$(bash "$ROOT/scripts/stage2/colab_s2.sh" exec "$SESS" \
+      "echo -n 'GPU='; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null | tr '\n' ' '; echo ''; [ -f '/content/out/${TAG}.log' ] && grep -aE '\[E[2345]\]|DONE|EXIT |Error|Traceback|SETUP_OK' '/content/out/${TAG}.log' 2>/dev/null | tail -4 || echo 'LOG_PENDING'" 30 2>&1)
+    PING_RC=$?
+    if [ "$PING_RC" -eq 0 ]; then
+      MISSES=0
+      ONE_LINE=$(printf '%s' "$PING_OUT" | tr '\n' ' ' | cut -c1-240)
+      log "HEARTBEAT elapsed=${ELAPSED}s bal=${CUR_BAL:-?} | $ONE_LINE"
+      sync_remote_files || true
+      if printf '%s\n' "$PING_OUT" | grep -qE '(^|[[:space:]])EXIT [0-9]+'; then
+        stop_vm_cleanly "remote_job_exited"
+      fi
+    else
+      MISSES=$((MISSES + 1))
+      log "WARN: heartbeat failed rc=$PING_RC misses=$MISSES (continuing until cap or confirmation)"
+    fi
+  fi
+
+  # Also touch kernel keep-alive lightly when log check succeeded (non-blocking 15s cap).
+  if [ "$LOG_OK" -eq 1 ]; then
+    bash "$ROOT/scripts/stage2/colab_s2.sh" exec "$SESS" "true" 20 >/dev/null 2>&1 || true
   fi
 
   # 3. Enforce hard wall-clock cap.
