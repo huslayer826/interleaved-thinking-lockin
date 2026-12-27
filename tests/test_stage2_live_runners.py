@@ -3,15 +3,56 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import time
 
 from itlock.crossover.formats import Step
 from itlock.stage2.formats_s2 import STAGE2_FORMATS, get_stage2_format
 from itlock.stage2.vllm_runner import Stage2Cache
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _stop_pidfile(pidfile: Path, wait_sec: float = 3.0) -> None:
+    """Wait briefly for a mock supervisor pidfile, stop the process and its children, and confirm exit."""
+    deadline = time.time() + wait_sec
+    pid: int | None = None
+    while time.time() < deadline:
+        if pidfile.exists():
+            txt = pidfile.read_text(encoding="utf-8").strip()
+            if txt.isdigit():
+                pid = int(txt)
+                break
+        time.sleep(0.1)
+    if pid is None:
+        return
+    subprocess.run(["pkill", "-P", str(pid)], capture_output=True, check=False)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    exit_deadline = time.time() + 3.0
+    while time.time() < exit_deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    subprocess.run(["pkill", "-9", "-P", str(pid)], capture_output=True, check=False)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    for _ in range(20):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
 
 
 def test_magistral_format_and_registry() -> None:
@@ -366,22 +407,18 @@ esac
     env["SUPERVISOR_PIDFILE"] = str(tmp_path / "sup.pid")
 
     cutoff = int(time.time()) + 300
-    r = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e3_driver.sh"), str(cutoff), "7980", "7.7", "5", "2"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        r = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e3_driver.sh"), str(cutoff), "7980", "7.7", "5", "2"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        _stop_pidfile(tmp_path / "sup.pid")
     assert r.returncode == 0
-    # Stop the spawned mock supervisor cleanly after checking state.
-    sup_pid_file = tmp_path / "sup.pid"
-    if sup_pid_file.exists():
-        try:
-            os.kill(int(sup_pid_file.read_text().strip()), 15)
-        except Exception:
-            pass
 
     drv_log = (tmp_path / "drv.log").read_text(encoding="utf-8")
     exec_log = (state_dir / "exec_stdin.log").read_text(encoding="utf-8")
@@ -467,20 +504,18 @@ esac
     env["SUPERVISOR_LOG"] = str(tmp_path / "e4_sup.log")
     env["SUPERVISOR_PIDFILE"] = str(tmp_path / "e4_sup.pid")
 
-    r = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "1"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        r = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "1"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        _stop_pidfile(tmp_path / "e4_sup.pid")
     assert r.returncode == 0
-    if (tmp_path / "e4_sup.pid").exists():
-        try:
-            os.kill(int((tmp_path / "e4_sup.pid").read_text().strip()), 15)
-        except Exception:
-            pass
     drv_log = (tmp_path / "e4_drv.log").read_text(encoding="utf-8")
     exec_log = (state_dir / "exec_stdin.log").read_text(encoding="utf-8")
     assert "session=it-ow-l4-e4r1" in drv_log
@@ -526,20 +561,18 @@ esac
     env["E4_STATEFILE"] = str(tmp_path / "e4_state2.txt")
     env["SUPERVISOR_LOG"] = str(tmp_path / "e4_sup2.log")
     env["SUPERVISOR_PIDFILE"] = str(tmp_path / "e4_sup2.pid")
-    r2 = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "2"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=35,
-    )
+    try:
+        r2 = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "2"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+    finally:
+        _stop_pidfile(tmp_path / "e4_sup2.pid")
     assert r2.returncode == 0
-    if (tmp_path / "e4_sup2.pid").exists():
-        try:
-            os.kill(int((tmp_path / "e4_sup2.pid").read_text().strip()), 15)
-        except Exception:
-            pass
     drv2_log = (tmp_path / "e4_drv2.log").read_text(encoding="utf-8")
     assert "sessions check failed rc=1" in drv2_log
     assert "ALLOCATED account=ow session=it-ow-l4-e4r2" in drv2_log
@@ -580,20 +613,18 @@ esac
     env_fr["E4_STATEFILE"] = str(tmp_path / "e4_state_fr.txt")
     env_fr["SUPERVISOR_LOG"] = str(tmp_path / "e4_sup_fr.log")
     env_fr["SUPERVISOR_PIDFILE"] = str(tmp_path / "e4_sup_fr.pid")
-    r_fr = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "1"],
-        cwd=ROOT,
-        env=env_fr,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        r_fr = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "1"],
+            cwd=ROOT,
+            env=env_fr,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        _stop_pidfile(tmp_path / "e4_sup_fr.pid")
     assert r_fr.returncode == 0
-    if (tmp_path / "e4_sup_fr.pid").exists():
-        try:
-            os.kill(int((tmp_path / "e4_sup_fr.pid").read_text().strip()), 15)
-        except Exception:
-            pass
     fr_calls = (state_dir / "fr_calls.log").read_text(encoding="utf-8")
     fr_log = (tmp_path / "e4_drv_fr.log").read_text(encoding="utf-8")
     assert "ENV_CRED=/tmp/fake_adc.json" in fr_calls
@@ -661,20 +692,18 @@ esac
         SUPERVISOR_LOG=str(tmp_path / "sup_a100.log"),
         SUPERVISOR_PIDFILE=str(tmp_path / "sup_a100.pid"),
     )
-    r = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "11"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
+    try:
+        r = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "11"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+    finally:
+        _stop_pidfile(tmp_path / "sup_a100.pid")
     assert r.returncode == 0
-    if (tmp_path / "sup_a100.pid").exists():
-        try:
-            os.kill(int((tmp_path / "sup_a100.pid").read_text().strip()), 15)
-        except Exception:
-            pass
     log1 = (tmp_path / "drv_a100.log").read_text(encoding="utf-8")
     assert "TRY_11 requesting A100 account=fr session=it-fr-a100-e4r11" in log1
     assert "sessions check failed rc=1" in log1
@@ -774,20 +803,18 @@ esac
         SUPERVISOR_LOG=str(tmp_path / "e2_sup1.log"),
         SUPERVISOR_PIDFILE=str(tmp_path / "e2_sup1.pid"),
     )
-    r1 = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "1"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=35,
-    )
+    try:
+        r1 = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "1"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+    finally:
+        _stop_pidfile(tmp_path / "e2_sup1.pid")
     assert r1.returncode == 0
-    if (tmp_path / "e2_sup1.pid").exists():
-        try:
-            os.kill(int((tmp_path / "e2_sup1.pid").read_text().strip()), 15)
-        except Exception:
-            pass
     log1 = (tmp_path / "e2_drv1.log").read_text(encoding="utf-8")
     exec1 = (state / "exec_stdin.log").read_text(encoding="utf-8")
     hist1 = (local_out / "session_history.jsonl").read_text(encoding="utf-8")
@@ -806,20 +833,18 @@ esac
     env["E2_DRIVER_LOG"] = str(tmp_path / "e2_drv2.log")
     env["SUPERVISOR_LOG"] = str(tmp_path / "e2_sup2.log")
     env["SUPERVISOR_PIDFILE"] = str(tmp_path / "e2_sup2.pid")
-    r2 = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "1"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=35,
-    )
+    try:
+        r2 = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "1"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+    finally:
+        _stop_pidfile(tmp_path / "e2_sup2.pid")
     assert r2.returncode == 0
-    if (tmp_path / "e2_sup2.pid").exists():
-        try:
-            os.kill(int((tmp_path / "e2_sup2.pid").read_text().strip()), 15)
-        except Exception:
-            pass
     log2 = (tmp_path / "e2_drv2.log").read_text(encoding="utf-8")
     exec2 = (state / "exec_stdin.log").read_text(encoding="utf-8")
     assert "UPLOADING resume file cache.jsonl (1 rows)" in log2
@@ -1151,14 +1176,17 @@ esac
         E2_STOP_RETRY_SEC="1",
         E2_MIN_EFF_SEC="30",
     )
-    r2 = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 120), "30", "8.2", "1", "1"],
-        cwd=ROOT,
-        env=env2,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    try:
+        r2 = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 120), "30", "8.2", "1", "1"],
+            cwd=ROOT,
+            env=env2,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        _stop_pidfile(sup_dir2 / "supervisor_it-fr-a100-e2r1.pid", wait_sec=0.5)
     assert r2.returncode == 1
     assert (st2 / "stop_n").read_text().strip() == "4"
     drv2_log = (tmp_path / "drv2.log").read_text(encoding="utf-8")
