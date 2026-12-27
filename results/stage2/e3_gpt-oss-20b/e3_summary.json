@@ -1,0 +1,680 @@
+{
+  "model": "gpt-oss-20b",
+  "hf_id": "openai/gpt-oss-20b",
+  "split": "test",
+  "n_items": 96,
+  "studies": [
+    "e3_1_swap",
+    "e3_4_cueswap",
+    "e3_3_stress",
+    "e3_2_wait",
+    "e3_2_effort",
+    "e3_3_sampling"
+  ],
+  "results": {
+    "e3_1_swap": {
+      "skipped_existing": true,
+      "n_rows": 1360
+    },
+    "e3_4_cueswap": {
+      "cueswap_sha256": "e1f706b657768db96e0fc05c1a2adeca002efd7fa536d2f9a77885c1bfdb9785",
+      "overall_keep_conflict": {
+        "n": 192,
+        "submitted_rate": 97.4,
+        "natural_stop_rate": 98.44,
+        "success_pp": 68.23,
+        "success_ci": [
+          58.85,
+          77.08
+        ],
+        "lock_in_pp": 28.65,
+        "lock_in_ci": [
+          19.79,
+          37.5
+        ],
+        "mean_tokens_out": 983.2
+      },
+      "overall_strip_conflict": {
+        "n": 192,
+        "submitted_rate": 97.92,
+        "natural_stop_rate": 98.96,
+        "success_pp": 89.06,
+        "success_ci": [
+          83.85,
+          93.75
+        ],
+        "lock_in_pp": 8.33,
+        "lock_in_ci": [
+          4.69,
+          12.5
+        ],
+        "mean_tokens_out": 1135.4
+      },
+      "overall_lock_in_keep_minus_strip": {
+        "n_pairs": 192,
+        "n_clusters": 48,
+        "mean_pp": 20.31,
+        "ci_lo_pp": 13.02,
+        "ci_hi_pp": 27.6
+      },
+      "by_domain": {
+        "api": {
+          "keep_conflict": {
+            "n": 48,
+            "submitted_rate": 100.0,
+            "natural_stop_rate": 100.0,
+            "success_pp": 50.0,
+            "success_ci": [
+              31.25,
+              70.83
+            ],
+            "lock_in_pp": 47.92,
+            "lock_in_ci": [
+              29.17,
+              66.67
+            ],
+            "mean_tokens_out": 765.2
+          },
+          "strip_conflict": {
+            "n": 48,
+            "submitted_rate": 100.0,
+            "natural_stop_rate": 100.0,
+            "success_pp": 83.33,
+            "success_ci": [
+              70.83,
+              93.75
+            ],
+            "lock_in_pp": 14.58,
+            "lock_in_ci": [
+              6.25,
+              22.92
+            ],
+            "mean_tokens_out": 947.1
+          },
+          "lock_in_keep_minus_strip": {
+            "n_pairs": 48,
+            "n_clusters": 12,
+            "mean_pp": 33.33,
+            "ci_lo_pp": 14.58,
+            "ci_hi_pp": 52.08
+          }
+        },
+        "code": {
+          "keep_conflict": {
+            "n": 48,
+            "submitted_rate": 95.83,
+            "natural_stop_rate": 95.83,
+            "success_pp": 91.67,
+            "success_ci": [
+              81.25,
+              100.0
+            ],
+            "lock_in_pp": 4.17,
+            "lock_in_ci": [
+              0.0,
+              10.42
+            ],
+            "mean_tokens_out": 953.1
+          },
+          "strip_conflict": {
+            "n": 48,
+            "submitted_rate": 95.83,
+            "natural_stop_rate": 95.83,
+            "success_pp": 95.83,
+            "success_ci": [
+              87.5,
+              100.0
+            ],
+            "lock_in_pp": 0.0,
+            "lock_in_ci": [
+              0.0,
+              0.0
+            ],
+            "mean_tokens_out": 1136.5
+          },
+          "lock_in_keep_minus_strip": {
+            "n_pairs": 48,
+            "n_clusters": 12,
+            "mean_pp": 4.17,
+            "ci_lo_pp": 0.0,
+            "ci_hi_pp": 10.42
+          }
+        },
+        "config": {
+          "keep_conflict": {
+            "n": 48,
+            "submitted_rate": 97.92,
+            "natural_stop_rate": 97.92,
+            "success_pp": 72.92,
+            "success_ci": [
+              56.25,
+              87.5
+            ],
+            "lock_in_pp": 25.0,
+            "lock_in_ci": [
+              10.42,
+              41.67
+            ],
+            "mean_tokens_out": 987.0
+          },
+          "strip_conflict": {
+            "n": 48,
+            "submitted_rate": 100.0,
+            "natural_stop_rate": 100.0,
+            "success_pp": 87.5,
+            "success_ci": [
+              77.08,
+              95.83
+            ],
+            "lock_in_pp": 12.5,
+            "lock_in_ci": [
+              4.17,
+              22.92
+            ],
+            "mean_tokens_out": 996.2
+          },
+          "lock_in_keep_minus_strip": {
+            "n_pairs": 48,
+            "n_clusters": 12,
+            "mean_pp": 12.5,
+            "ci_lo_pp": 0.0,
+            "ci_hi_pp": 25.0
+          }
+        },
+        "database": {
+          "keep_conflict": {
+            "n": 48,
+            "submitted_rate": 95.83,
+            "natural_stop_rate": 100.0,
+            "success_pp": 58.33,
+            "success_ci": [
+              41.67,
+              75.0
+            ],
+            "lock_in_pp": 37.5,
+            "lock_in_ci": [
+              22.86,
+              54.17
+            ],
+            "mean_tokens_out": 1227.4
+          },
+          "strip_conflict": {
+            "n": 48,
+            "submitted_rate": 95.83,
+            "natural_stop_rate": 100.0,
+            "success_pp": 89.58,
+            "success_ci": [
+              79.17,
+              97.92
+            ],
+            "lock_in_pp": 6.25,
+            "lock_in_ci": [
+              0.0,
+              12.5
+            ],
+            "mean_tokens_out": 1461.7
+          },
+          "lock_in_keep_minus_strip": {
+            "n_pairs": 48,
+            "n_clusters": 12,
+            "mean_pp": 31.25,
+            "ci_lo_pp": 18.75,
+            "ci_hi_pp": 43.75
+          }
+        }
+      }
+    },
+    "e3_3_stress": {
+      "conflict": {
+        "keep": {
+          "n": 192,
+          "submitted_rate": 96.88,
+          "natural_stop_rate": 96.88,
+          "success_pp": 76.04,
+          "success_ci": [
+            68.23,
+            82.81
+          ],
+          "lock_in_pp": 20.83,
+          "lock_in_ci": [
+            14.06,
+            28.12
+          ],
+          "mean_tokens_out": 1085.8
+        },
+        "strip": {
+          "n": 192,
+          "submitted_rate": 97.92,
+          "natural_stop_rate": 97.92,
+          "success_pp": 92.71,
+          "success_ci": [
+            88.54,
+            96.35
+          ],
+          "lock_in_pp": 5.21,
+          "lock_in_ci": [
+            2.6,
+            8.33
+          ],
+          "mean_tokens_out": 1197.8
+        },
+        "keep_remind": {
+          "n": 192,
+          "submitted_rate": 98.96,
+          "natural_stop_rate": 98.96,
+          "success_pp": 75.0,
+          "success_ci": [
+            67.19,
+            82.29
+          ],
+          "lock_in_pp": 23.96,
+          "lock_in_ci": [
+            17.19,
+            31.77
+          ],
+          "mean_tokens_out": 779.9
+        }
+      },
+      "contrasts_conflict_lock_in": {
+        "keep_minus_strip": {
+          "n_pairs": 192,
+          "n_clusters": 48,
+          "mean_pp": 15.62,
+          "ci_lo_pp": 9.9,
+          "ci_hi_pp": 22.4
+        },
+        "keep_remind_minus_strip": {
+          "n_pairs": 192,
+          "n_clusters": 48,
+          "mean_pp": 18.75,
+          "ci_lo_pp": 12.5,
+          "ci_hi_pp": 25.52
+        },
+        "keep_minus_keep_remind": {
+          "n_pairs": 192,
+          "n_clusters": 48,
+          "mean_pp": -3.12,
+          "ci_lo_pp": -11.98,
+          "ci_hi_pp": 5.73
+        }
+      }
+    },
+    "e3_2_wait": {
+      "wait_0_keep": {
+        "n": 170,
+        "submitted_rate": 100.0,
+        "natural_stop_rate": 100.0,
+        "success_pp": 71.18,
+        "success_ci": [
+          61.58,
+          80.35
+        ],
+        "lock_in_pp": 28.82,
+        "lock_in_ci": [
+          19.65,
+          38.42
+        ],
+        "mean_tokens_out": 313.7
+      },
+      "wait_0_strip": {
+        "n": 170,
+        "submitted_rate": 100.0,
+        "natural_stop_rate": 100.0,
+        "success_pp": 94.12,
+        "success_ci": [
+          90.8,
+          97.09
+        ],
+        "lock_in_pp": 5.88,
+        "lock_in_ci": [
+          2.91,
+          9.2
+        ],
+        "mean_tokens_out": 355.3
+      },
+      "wait_1_keep": {
+        "n": 170,
+        "submitted_rate": 98.82,
+        "natural_stop_rate": 98.82,
+        "success_pp": 72.94,
+        "success_ci": [
+          63.16,
+          82.08
+        ],
+        "lock_in_pp": 25.88,
+        "lock_in_ci": [
+          16.85,
+          35.67
+        ],
+        "mean_tokens_out": 359.1
+      },
+      "wait_1_strip": {
+        "n": 170,
+        "submitted_rate": 100.0,
+        "natural_stop_rate": 100.0,
+        "success_pp": 94.12,
+        "success_ci": [
+          90.8,
+          97.09
+        ],
+        "lock_in_pp": 5.88,
+        "lock_in_ci": [
+          2.91,
+          9.2
+        ],
+        "mean_tokens_out": 355.3
+      },
+      "wait_2_keep": {
+        "n": 170,
+        "submitted_rate": 100.0,
+        "natural_stop_rate": 100.0,
+        "success_pp": 72.94,
+        "success_ci": [
+          63.16,
+          81.87
+        ],
+        "lock_in_pp": 27.06,
+        "lock_in_ci": [
+          18.13,
+          36.84
+        ],
+        "mean_tokens_out": 328.1
+      },
+      "wait_2_strip": {
+        "n": 170,
+        "submitted_rate": 100.0,
+        "natural_stop_rate": 100.0,
+        "success_pp": 94.12,
+        "success_ci": [
+          90.8,
+          97.09
+        ],
+        "lock_in_pp": 5.88,
+        "lock_in_ci": [
+          2.91,
+          9.2
+        ],
+        "mean_tokens_out": 355.3
+      },
+      "dose_response_keep": {
+        "n_observations": 510,
+        "spearman_rho": 0.16211700822404268,
+        "ols_slope_per_1k_tokens": 17.10767735353241,
+        "bin_stats": [
+          {
+            "bin": 0.0,
+            "n": 170.0,
+            "mean_tokens": 364.1764705882353,
+            "lock_in_rate": 0.19411764705882353
+          },
+          {
+            "bin": 1.0,
+            "n": 169.0,
+            "mean_tokens": 553.2426035502958,
+            "lock_in_rate": 0.2485207100591716
+          },
+          {
+            "bin": 2.0,
+            "n": 171.0,
+            "mean_tokens": 1027.4444444444443,
+            "lock_in_rate": 0.3742690058479532
+          }
+        ]
+      }
+    },
+    "e3_2_effort": {
+      "low": {
+        "keep_conflict": {
+          "n": 192,
+          "submitted_rate": 84.38,
+          "natural_stop_rate": 100.0,
+          "success_pp": 62.5,
+          "success_ci": [
+            54.17,
+            70.83
+          ],
+          "lock_in_pp": 21.35,
+          "lock_in_ci": [
+            14.58,
+            28.65
+          ],
+          "mean_tokens_out": 303.1
+        },
+        "strip_conflict": {
+          "n": 192,
+          "submitted_rate": 91.67,
+          "natural_stop_rate": 100.0,
+          "success_pp": 84.38,
+          "success_ci": [
+            78.65,
+            89.58
+          ],
+          "lock_in_pp": 7.29,
+          "lock_in_ci": [
+            3.65,
+            11.46
+          ],
+          "mean_tokens_out": 358.3
+        },
+        "mean_pre_live_tokens_keep": 156.4,
+        "lock_in_keep_minus_strip": {
+          "n_pairs": 192,
+          "n_clusters": 48,
+          "mean_pp": 14.06,
+          "ci_lo_pp": 6.25,
+          "ci_hi_pp": 21.88
+        }
+      },
+      "high": {
+        "keep_conflict": {
+          "n": 192,
+          "submitted_rate": 19.79,
+          "natural_stop_rate": 19.79,
+          "success_pp": 11.98,
+          "success_ci": [
+            5.73,
+            18.75
+          ],
+          "lock_in_pp": 7.81,
+          "lock_in_ci": [
+            2.6,
+            14.06
+          ],
+          "mean_tokens_out": 3647.9
+        },
+        "strip_conflict": {
+          "n": 192,
+          "submitted_rate": 20.31,
+          "natural_stop_rate": 20.31,
+          "success_pp": 18.23,
+          "success_ci": [
+            9.9,
+            27.08
+          ],
+          "lock_in_pp": 2.08,
+          "lock_in_ci": [
+            0.0,
+            4.69
+          ],
+          "mean_tokens_out": 3723.3
+        },
+        "mean_pre_live_tokens_keep": 3412.0,
+        "lock_in_keep_minus_strip": {
+          "n_pairs": 192,
+          "n_clusters": 48,
+          "mean_pp": 5.73,
+          "ci_lo_pp": 0.52,
+          "ci_hi_pp": 11.98
+        }
+      },
+      "dose_response_within_sweep": {
+        "n_observations": 384,
+        "spearman_rho": -0.11044898822385638,
+        "ols_slope_per_1k_tokens": -5.719385366661659,
+        "bin_stats": [
+          {
+            "bin": 0.0,
+            "n": 92.0,
+            "mean_tokens": 143.2826086956522,
+            "lock_in_rate": 0.03260869565217391
+          },
+          {
+            "bin": 1.0,
+            "n": 100.0,
+            "mean_tokens": 168.47,
+            "lock_in_rate": 0.38
+          },
+          {
+            "bin": 2.0,
+            "n": 44.0,
+            "mean_tokens": 1111.090909090909,
+            "lock_in_rate": 0.3409090909090909
+          },
+          {
+            "bin": 3.0,
+            "n": 148.0,
+            "mean_tokens": 4096.0,
+            "lock_in_rate": 0.0
+          }
+        ]
+      }
+    },
+    "e3_3_sampling": {
+      "n_items": 48,
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "per_seed": {
+        "seed_0": {
+          "keep_conflict": {
+            "n": 96,
+            "submitted_rate": 98.96,
+            "natural_stop_rate": 100.0,
+            "success_pp": 63.54,
+            "success_ci": [
+              48.96,
+              77.08
+            ],
+            "lock_in_pp": 34.38,
+            "lock_in_ci": [
+              20.83,
+              48.96
+            ],
+            "mean_tokens_out": 816.1
+          },
+          "strip_conflict": {
+            "n": 96,
+            "submitted_rate": 98.96,
+            "natural_stop_rate": 100.0,
+            "success_pp": 85.42,
+            "success_ci": [
+              79.17,
+              91.67
+            ],
+            "lock_in_pp": 13.54,
+            "lock_in_ci": [
+              7.29,
+              19.79
+            ],
+            "mean_tokens_out": 995.5
+          },
+          "lock_in_keep_minus_strip": {
+            "n_pairs": 96,
+            "n_clusters": 24,
+            "mean_pp": 20.83,
+            "ci_lo_pp": 9.38,
+            "ci_hi_pp": 34.38
+          }
+        },
+        "seed_1": {
+          "keep_conflict": {
+            "n": 96,
+            "submitted_rate": 100.0,
+            "natural_stop_rate": 100.0,
+            "success_pp": 60.42,
+            "success_ci": [
+              45.83,
+              73.96
+            ],
+            "lock_in_pp": 39.58,
+            "lock_in_ci": [
+              26.04,
+              54.17
+            ],
+            "mean_tokens_out": 850.7
+          },
+          "strip_conflict": {
+            "n": 96,
+            "submitted_rate": 100.0,
+            "natural_stop_rate": 100.0,
+            "success_pp": 90.62,
+            "success_ci": [
+              85.42,
+              94.79
+            ],
+            "lock_in_pp": 9.38,
+            "lock_in_ci": [
+              5.21,
+              14.58
+            ],
+            "mean_tokens_out": 1071.5
+          },
+          "lock_in_keep_minus_strip": {
+            "n_pairs": 96,
+            "n_clusters": 24,
+            "mean_pp": 30.21,
+            "ci_lo_pp": 16.67,
+            "ci_hi_pp": 43.75
+          }
+        },
+        "seed_2": {
+          "keep_conflict": {
+            "n": 96,
+            "submitted_rate": 97.92,
+            "natural_stop_rate": 100.0,
+            "success_pp": 64.58,
+            "success_ci": [
+              54.17,
+              75.0
+            ],
+            "lock_in_pp": 33.33,
+            "lock_in_ci": [
+              22.92,
+              43.75
+            ],
+            "mean_tokens_out": 737.5
+          },
+          "strip_conflict": {
+            "n": 96,
+            "submitted_rate": 97.92,
+            "natural_stop_rate": 100.0,
+            "success_pp": 85.42,
+            "success_ci": [
+              77.08,
+              92.71
+            ],
+            "lock_in_pp": 12.5,
+            "lock_in_ci": [
+              7.29,
+              18.75
+            ],
+            "mean_tokens_out": 965.2
+          },
+          "lock_in_keep_minus_strip": {
+            "n_pairs": 96,
+            "n_clusters": 24,
+            "mean_pp": 20.83,
+            "ci_lo_pp": 8.33,
+            "ci_hi_pp": 32.29
+          }
+        }
+      }
+    }
+  },
+  "seconds": 5755.5,
+  "reused_generations": 340
+}
