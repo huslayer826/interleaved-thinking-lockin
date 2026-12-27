@@ -413,9 +413,9 @@ def _compute_nope_tail_attention_weights(
         if n_kv_heads != n_q_heads:
             k_all = k_all.repeat_interleave(n_q_heads // n_kv_heads, dim=1)
         scaling = float(getattr(amod, "scaling", head_dim ** -0.5))
-        scores = torch.matmul(q_tail, k_all.transpose(-2, -1)) * scaling
+        scores = torch.matmul(q_tail.float(), k_all.float().transpose(-2, -1)) * scaling
         if attention_mask is not None and getattr(attention_mask, "ndim", 0) == 4:
-            scores = scores + attention_mask[:, :, q_start:, :seq_len]
+            scores = scores + attention_mask[:, :, q_start:, :seq_len].float()
         else:
             # Causal mask for the last `q_n` queries attending over `0..seq_len-1`.
             q_pos = torch.arange(q_start, seq_len, device=scores.device).unsqueeze(1)
