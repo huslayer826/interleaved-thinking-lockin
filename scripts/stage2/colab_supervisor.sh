@@ -30,6 +30,7 @@ LDIR="$4"
 MAX_SEC="$5"
 MAX_UNITS="$6"
 POLL_SEC="${7:-180}"
+STOP_RETRY_SLEEP_SEC="${SUPERVISOR_STOP_RETRY_SEC:-30}"
 
 case "$SESS" in
   it-ow-*) export COLAB_ACCOUNT="${COLAB_ACCOUNT:-ow}" ;;
@@ -100,17 +101,36 @@ stop_vm_cleanly() {
   log "STOPPING $SESS (reason: $reason) — running final sync first"
   sync_remote_files || true
   bash "$ROOT/scripts/stage2/colab_s2.sh" pullfile "$SESS" "/content/out/${TAG}.log" "$LDIR/${TAG}.log" 0 >/dev/null 2>&1 || true
-  local attempt
-  for attempt in 1 2 3; do
-    if bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$SESS" >> "$LOG" 2>&1; then
+  local stop_t0 now_s elapsed_stop attempt=0 confirmed=0 sess_out sess_rc
+  local stop_limit="${SUPERVISOR_STOP_RETRY_MAX_SEC:-$MAX_SEC}"
+  if [ -z "${SUPERVISOR_STOP_RETRY_MAX_SEC:-}" ] && [ "$stop_limit" -lt 60 ]; then
+    stop_limit=60
+  fi
+  stop_t0=$(date +%s)
+  while true; do
+    attempt=$((attempt + 1))
+    bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$SESS" >> "$LOG" 2>&1 || true
+    sess_out=$(bash "$ROOT/scripts/stage2/colab_s2.sh" sessions 2>/dev/null)
+    sess_rc=$?
+    if [ "$sess_rc" -eq 0 ] && ! printf '%s\n' "$sess_out" | grep -qF "$SESS"; then
+      confirmed=1
       break
     fi
-    log "WARN: stop attempt $attempt failed for $SESS; retrying shortly"
-    sleep 5
+    now_s=$(date +%s)
+    elapsed_stop=$((now_s - stop_t0))
+    if [ "$elapsed_stop" -ge "$stop_limit" ]; then
+      break
+    fi
+    log "WARN: stop not yet confirmed for $SESS (attempt=${attempt}, sessions_rc=${sess_rc}, elapsed=${elapsed_stop}s/${stop_limit}s); retrying in ${STOP_RETRY_SLEEP_SEC}s"
+    sleep "$STOP_RETRY_SLEEP_SEC"
   done
   local end_bal
   end_bal="$(get_balance)"
-  log "STOPPED $SESS | start_bal=${START_BAL:-?} end_bal=${end_bal:-?}"
+  if [ "$confirmed" -eq 1 ]; then
+    log "STOPPED $SESS (confirmed gone after ${attempt} attempt(s)) | start_bal=${START_BAL:-?} end_bal=${end_bal:-?}"
+  else
+    log "STOP_UNCONFIRMED $SESS (still listed or sessions unreachable after ${attempt} attempts / ${stop_limit}s) | start_bal=${START_BAL:-?} end_bal=${end_bal:-?}"
+  fi
   rm -f "$PIDFILE"
   exit 0
 }

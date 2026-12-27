@@ -50,6 +50,7 @@ WAIT_POLL_SEC="${E2_WAIT_POLL_SEC:-120}"
 MULTI_SESSION="${E2_MULTI_SESSION:-0}"
 SUP_POLL_SEC="${E2_SUP_POLL_SEC:-180}"
 SUP_WAIT_POLL_SEC="${E2_SUP_WAIT_POLL_SEC:-30}"
+STOP_RETRY_SLEEP_SEC="${E2_STOP_RETRY_SEC:-30}"
 
 RUN_TAG="e2_${MODEL}_${HORIZON}"
 SMOKE_TAG="${RUN_TAG}_smoke"
@@ -315,11 +316,44 @@ bootstrap_and_run_session() {
     sleep 5
   done
   if [ "$started_ok" -ne 1 ]; then
-    log "ERROR: failed to launch detached E2 job on $sess after 3 attempts; stopping VM cleanly"
-    COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$sess" >> "$LOG" 2>&1 || true
-    kill "$sup_pid" 2>/dev/null || true
+    log "ERROR: failed to launch detached E2 job on $sess after 3 attempts; retrying stop until confirmed gone (keeping supervisor pid=$sup_pid alive)"
+    local stop_t0 stop_now stop_el stop_att=0 stop_confirmed=0 sess_out sess_rc
+    stop_t0=$(date +%s)
+    while true; do
+      stop_att=$((stop_att + 1))
+      COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$sess" >> "$LOG" 2>&1 || true
+      sess_out=$(COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" sessions 2>/dev/null)
+      sess_rc=$?
+      if [ "$sess_rc" -eq 0 ] && ! printf '%s\n' "$sess_out" | grep -qF "$sess"; then
+        stop_confirmed=1
+        break
+      fi
+      stop_now=$(date +%s)
+      stop_el=$((stop_now - stop_t0))
+      if [ "$stop_el" -ge "$eff_max_sec" ]; then
+        break
+      fi
+      log "WARN: start-failure stop not yet confirmed for $sess (attempt=${stop_att}, sessions_rc=${sess_rc}, elapsed=${stop_el}s/${eff_max_sec}s); retrying in ${STOP_RETRY_SLEEP_SEC}s"
+      sleep "$STOP_RETRY_SLEEP_SEC"
+    done
+    if [ "$stop_confirmed" -eq 1 ]; then
+      log "CONFIRMED_STOPPED $sess after start failure (${stop_att} attempt(s)); now stopping supervisor pid=$sup_pid"
+      kill "$sup_pid" 2>/dev/null || true
+    else
+      log "STOP_UNCONFIRMED $sess after start failure (${stop_att} attempts / ${eff_max_sec}s); leaving supervisor pid=$sup_pid running"
+    fi
+    end_bal=$(COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" balance 2>/dev/null || echo "?")
+    used_this=$(python3 - "$start_bal" "$end_bal" "$eff_max_units" <<'PY'
+import sys
+s_bal, e_bal, cap = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    print(f"{max(0.0, float(s_bal) - float(e_bal)):.3f}")
+except Exception:
+    print(f"{float(cap):.3f}")
+PY
+)
     append_ledger event=end account="$ACCOUNT" session="$sess" gpu_type="$gpu_type" session_num="$next_sess_num" \
-      start_bal="$start_bal" end_bal="?" units_used="$eff_max_units" outcome="STOP_ERROR" detail="start_failed_3x"
+      start_bal="$start_bal" end_bal="$end_bal" units_used="$used_this" outcome="STOP_ERROR" detail="start_failed_3x"
     rm -f "$PIDFILE"
     exit 1
   fi

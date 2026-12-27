@@ -197,7 +197,11 @@ case "$cmd" in
       echo "network error" >&2
       exit 1
     fi
-    echo "it-ow-l4-fake  RUNNING"
+    if [ -f "$STATE/stopped" ]; then
+      echo "No active sessions"
+    else
+      echo "it-ow-l4-fake  RUNNING"
+    fi
     exit 0
     ;;
   exec)
@@ -231,6 +235,7 @@ esac
 
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["COLAB_LOCK_DIR"] = str(tmp_path / "cli.lock")
     env["SUPERVISOR_LOG"] = str(tmp_path / "sup.log")
     env["SUPERVISOR_PIDFILE"] = str(tmp_path / "sup.pid")
 
@@ -353,6 +358,7 @@ esac
 
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["COLAB_LOCK_DIR"] = str(tmp_path / "cli.lock")
     env["E3_DRIVER_LOG"] = str(tmp_path / "drv.log")
     env["E3_DRIVER_PIDFILE"] = str(tmp_path / "drv.pid")
     env["E3_STATEFILE"] = str(tmp_path / "state.txt")
@@ -452,6 +458,7 @@ esac
 
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["COLAB_LOCK_DIR"] = str(tmp_path / "cli.lock")
     env["E4_DRIVER_LOG"] = str(tmp_path / "e4_drv.log")
     env["E4_DRIVER_PIDFILE"] = str(tmp_path / "e4_drv.pid")
     env["E4_STATEFILE"] = str(tmp_path / "e4_state.txt")
@@ -642,6 +649,7 @@ esac
     env = dict(
         os.environ,
         PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_LOCK_DIR=str(tmp_path / "cli.lock"),
         COLAB_ACCOUNT="fr",
         COLAB_FR_CRED="/tmp/fake_adc.json",
         E4_GPU_ORDER="A100 L4",
@@ -752,6 +760,7 @@ esac
     env = dict(
         os.environ,
         PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_LOCK_DIR=str(tmp_path / "cli.lock"),
         COLAB_ACCOUNT="fr",
         COLAB_FR_CRED="/tmp/fake_adc.json",
         E2_GPU_ORDER="A100 L4",
@@ -875,6 +884,7 @@ esac
     env_a = dict(
         os.environ,
         PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_LOCK_DIR=str(tmp_path / "cli_a.lock"),
         COLAB_ACCOUNT="fr",
         COLAB_FR_CRED="/tmp/fake_adc.json",
         E2_GPU_ORDER="L4",
@@ -1003,6 +1013,159 @@ esac
     assert end_rows[0]["outcome"] == "CONTINUE"
     assert abs(float(end_rows[0]["units_used"]) - 8.2) < 1e-6  # Unreadable end_bal charged full session cap!
     assert end_rows[1]["outcome"] == "COMPLETE"
+
+
+def test_colab_stop_retry_until_confirmed_gone(tmp_path: Path) -> None:
+    """Verify both colab_supervisor.sh and colab_e2_driver.sh retry failing `stop` until `sessions` confirms VM is gone."""
+    import os
+    import time
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "pmset").write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    (bin_dir / "pmset").chmod(0o755)
+
+    # Part 1: colab_supervisor.sh hits max_sec, `stop` fails 3 times while VM stays in `sessions`, succeeds on attempt 4.
+    st1 = tmp_path / "st1"
+    st1.mkdir()
+    (st1 / "live").write_text("it-fr-a100-stoptest\n", encoding="utf-8")
+    out1 = tmp_path / "out1"
+    out1.mkdir()
+    fc = bin_dir / "colab"
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st1}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage) echo "Current balance: 363.39 compute units"; echo "Active assignments: 1"; exit 0 ;;
+  sessions)
+    [ -f "$STATE/live" ] && echo "it-fr-a100-stoptest  RUNNING" || echo "No active sessions"
+    exit 0 ;;
+  download)
+    rfile="$3"; lfile="$4"
+    case "$rfile" in
+      *.log) printf '[E2] working\\n' > "$lfile" ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+  ls|exec) exit 0 ;;
+  stop)
+    n=$(cat "$STATE/stop_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/stop_n"
+    if [ "$n" -lt 4 ]; then
+      echo "network error on stop attempt $n" >&2
+      exit 1
+    fi
+    rm -f "$STATE/live"
+    exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    env1 = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_LOCK_DIR=str(tmp_path / "cli_1.lock"),
+        COLAB_ACCOUNT="fr",
+        COLAB_FR_CRED="/tmp/fake_adc.json",
+        SUPERVISOR_LOG=str(tmp_path / "sup1.log"),
+        SUPERVISOR_PIDFILE=str(tmp_path / "sup1.pid"),
+        SUPERVISOR_STOP_RETRY_SEC="1",
+        SUPERVISOR_STOP_RETRY_MAX_SEC="25",
+    )
+    r1 = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_supervisor.sh"), "it-fr-a100-stoptest", "e2", "/content/out/e2", str(out1), "2", "28", "1"],
+        cwd=ROOT,
+        env=env1,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert r1.returncode == 0
+    assert (st1 / "stop_n").read_text().strip() == "4"
+    sup1_log = (tmp_path / "sup1.log").read_text(encoding="utf-8")
+    assert "stop not yet confirmed for it-fr-a100-stoptest (attempt=1" in sup1_log
+    assert "stop not yet confirmed for it-fr-a100-stoptest (attempt=3" in sup1_log
+    assert "STOPPED it-fr-a100-stoptest (confirmed gone after 4 attempt(s))" in sup1_log
+
+    # Part 2: colab_e2_driver.sh fails to start 3x -> keeps supervisor alive and retries `stop` 4x until confirmed gone!
+    st2 = tmp_path / "st2"
+    st2.mkdir()
+    out2 = tmp_path / "out2"
+    out2.mkdir()
+    sup_dir2 = tmp_path / "sup2"
+    sup_dir2.mkdir()
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st2}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage)
+    echo "Current balance: 363.39 compute units"
+    if [ -f "$STATE/live" ]; then echo "Active assignments: 1"; else echo "Active assignments: 0"; fi
+    exit 0 ;;
+  new) touch "$STATE/live"; echo "[colab] Session READY."; exit 0 ;;
+  sessions)
+    [ -f "$STATE/live" ] && echo "it-fr-a100-e2r1  RUNNING" || echo "No active sessions"
+    exit 0 ;;
+  upload|ls|download) exit 0 ;;
+  exec)
+    body=$(cat)
+    if echo "$body" | grep -q "STARTED_REMOTE_PID"; then exit 1; fi
+    exit 0 ;;
+  stop)
+    n=$(cat "$STATE/stop_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/stop_n"
+    if [ "$n" -lt 4 ]; then
+      echo "transient stop failure $n" >&2
+      exit 1
+    fi
+    rm -f "$STATE/live"
+    exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    env2 = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_LOCK_DIR=str(tmp_path / "cli_2.lock"),
+        COLAB_ACCOUNT="fr",
+        COLAB_FR_CRED="/tmp/fake_adc.json",
+        E2_GPU_ORDER="A100",
+        E2_MODEL="gpt-oss-20b",
+        E2_HORIZON="extended_7turn",
+        E2_LOCAL_OUT=str(out2),
+        E2_HARD_VM_OFF_EPOCH=str(int(time.time()) + 20000),
+        E2_DRIVER_LOG=str(tmp_path / "drv2.log"),
+        E2_DRIVER_PIDFILE=str(tmp_path / "drv2.pid"),
+        E2_STATEFILE=str(tmp_path / "st2.txt"),
+        SUPERVISOR_LOG_DIR=str(sup_dir2),
+        E2_SUP_POLL_SEC="60",
+        E2_STOP_RETRY_SEC="1",
+        E2_MIN_EFF_SEC="30",
+    )
+    r2 = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 120), "30", "8.2", "1", "1"],
+        cwd=ROOT,
+        env=env2,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert r2.returncode == 1
+    assert (st2 / "stop_n").read_text().strip() == "4"
+    drv2_log = (tmp_path / "drv2.log").read_text(encoding="utf-8")
+    assert "start-failure stop not yet confirmed for it-fr-a100-e2r1 (attempt=1" in drv2_log
+    assert "start-failure stop not yet confirmed for it-fr-a100-e2r1 (attempt=3" in drv2_log
+    assert "CONFIRMED_STOPPED it-fr-a100-e2r1 after start failure (4 attempt(s))" in drv2_log
+
 
 
 

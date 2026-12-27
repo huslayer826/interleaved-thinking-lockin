@@ -32,8 +32,8 @@ OAUTH="${COLAB_OAUTH:-}"
 
 c_to() {
   local tsec="$1"; shift
-  local lockdir="$ROOT/.aris/local/$LOCKNAME"
-  mkdir -p "$ROOT/.aris/local"
+  local lockdir="${COLAB_LOCK_DIR:-$ROOT/.aris/local/$LOCKNAME}"
+  mkdir -p "$(dirname "$lockdir")"
   local waited=0
   while ! mkdir "$lockdir" 2>/dev/null; do
     # Clear stale lock if owning PID is gone.
