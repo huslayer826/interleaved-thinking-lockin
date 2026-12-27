@@ -297,6 +297,44 @@ def test_e4_run_gpu_end_to_end_cpu_nemotron_h(tmp_path: "Path") -> None:
     max_mode_diff = float((out_sdpa[0] - out_sdpa[1]).abs().max().item())
     assert max_mode_diff > 1e-4, f"SDPA ignored 4D KV mask (diff={max_mode_diff})"
 
+    # Verify O(L)-memory SDPA tail-4 attention hook matches full `eager` `output_attentions=True` to < 1e-5!
+    x1 = torch.tensor([ids0], dtype=torch.long)
+    for check_mode in ("keep_baseline", "kv_mask_think_body"):
+        sp_c = [smap0.spans_for_mode(check_mode)]
+        eager_attns: list[np.ndarray] = []
+        tail_attns: list[np.ndarray] = []
+
+        mod._set_attn_impl(model, "eager")
+        mh1 = mod._register_batched_kv_mask_hooks(attn_mods, sp_c, len(ids0), 1e9)
+        try:
+            with torch.no_grad():
+                out_e = model(input_ids=x1, output_attentions=True, use_cache=False, logits_to_keep=1)
+            for aw in out_e.attentions:
+                if aw is not None:
+                    eager_attns.append(aw[0, :, -4:, :].detach().float().cpu().numpy())
+        finally:
+            for h in mh1:
+                h.remove()
+
+        mod._set_attn_impl(model, "sdpa")
+        mh2 = mod._register_batched_kv_mask_hooks(attn_mods, sp_c, len(ids0), 1e9)
+        th2 = []
+        for amod in attn_mods:
+            def _cap(m_a, args, kwargs):
+                hs = kwargs.get("hidden_states", args[0] if args else None)
+                tail_attns.append(mod._compute_nope_tail_attention_weights(m_a, hs, kwargs.get("attention_mask"), 4))
+            th2.append(amod.register_forward_pre_hook(_cap, with_kwargs=True))
+        try:
+            with torch.no_grad():
+                _ = model(input_ids=x1, output_attentions=False, use_cache=False, logits_to_keep=1)
+        finally:
+            for h in th2 + mh2:
+                h.remove()
+
+        assert len(eager_attns) == 4 and len(tail_attns) == 4
+        max_aw_diff = max(float(np.max(np.abs(a - b))) for a, b in zip(eager_attns, tail_attns))
+        assert max_aw_diff < 1e-5, f"Tail-4 SDPA hook diverged from eager on {check_mode}: max_diff={max_aw_diff}"
+
     # 2. Run FULL `_run_gpu` end-to-end across 4 real episodes, all 6 modes, probes, logit-lens, scoring, timing gate PASS, and summary!
     out_dir = tmp_path / "e4_cpu_pass"
     args_pass = argparse.Namespace(

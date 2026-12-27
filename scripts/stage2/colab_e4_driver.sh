@@ -137,7 +137,7 @@ bootstrap_and_handoff() {
   # 4. Launch setup + accelerate (for device_map="cuda:0" low_cpu_mem_usage loading) + E4 as ONE detached VM job (`Popen`).
   #    Batch sizes (B=5 KV-mask, B=4 strip) and 4-episode timing gate stay identical across L4 and A100.
   log "STARTING detached setup + run_e4_whitebox.py on $sess"
-  remote_cmd="bash scripts/colab_setup.sh && uv pip install -q --python /content/venv/bin/python accelerate && /content/venv/bin/python scripts/stage2/run_e4_whitebox.py --model nemotron-nano-9b-v2 --episodes /content/inputs/episodes.jsonl.gz --split test --copy-index 0 --strip-batch-size 4 --timing-gate-episodes 4 --max-budget-sec 9600 --max-new-tokens 2048 --out /content/out/e4_nemotron-nano-9b-v2"
+  remote_cmd="bash scripts/colab_setup.sh && uv pip install -q --python /content/venv/bin/python accelerate && PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True /content/venv/bin/python scripts/stage2/run_e4_whitebox.py --model nemotron-nano-9b-v2 --episodes /content/inputs/episodes.jsonl.gz --split test --copy-index 0 --strip-batch-size 4 --timing-gate-episodes 4 --max-budget-sec 9600 --max-new-tokens 2048 --out /content/out/e4_nemotron-nano-9b-v2"
   started_ok=0
   for s_try in 1 2 3; do
     if COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" start "$sess" e4_nemo9b "$remote_cmd" >> "$LOG" 2>&1; then

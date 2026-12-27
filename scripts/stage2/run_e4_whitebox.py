@@ -382,6 +382,50 @@ def _extract_logit_lens_from_vecs(model: Any, last_tok_vecs: list[Any], prior_id
     }
 
 
+def _compute_nope_tail_attention_weights(
+    amod: Any,
+    hidden_states: Any,
+    attention_mask: Any | None,
+    q_tail_n: int = 4,
+) -> np.ndarray:
+    """Compute exact post-softmax attention weights for the last `q_tail_n` queries in O(L) memory (~2 MB).
+
+    Mathematically identical to `eager_attention_forward`'s `attn_weights[0, :, -q_tail_n:, :]` for
+    NoPE GQA layers (such as Nemotron-Nano-9B-v2), avoiding both `eager`'s `(1, H, L, L)` fp32
+    softmax (`1.85 GiB`) and `transformers`' `OutputRecorder` retaining all 4 layers' full `L x L`
+    matrices (`3 x 0.92 GiB = 2.76 GiB`, saving `~5.5 GiB` VRAM on a 24 GB L4).
+    """
+    import torch  # type: ignore[import-not-found]
+
+    bsz, seq_len, _ = hidden_states.shape
+    q_n = min(int(q_tail_n), int(seq_len))
+    q_start = int(seq_len) - q_n
+    head_dim = int(getattr(amod, "head_dim", 0))
+    if head_dim <= 0:
+        num_heads = int(getattr(amod, "num_heads", amod.config.num_attention_heads))
+        head_dim = int(amod.q_proj.out_features) // num_heads
+
+    with torch.no_grad():
+        q_tail = amod.q_proj(hidden_states[:, q_start:, :]).view(bsz, q_n, -1, head_dim).transpose(1, 2)
+        k_all = amod.k_proj(hidden_states).view(bsz, seq_len, -1, head_dim).transpose(1, 2)
+        n_q_heads = int(q_tail.shape[1])
+        n_kv_heads = int(k_all.shape[1])
+        if n_kv_heads != n_q_heads:
+            k_all = k_all.repeat_interleave(n_q_heads // n_kv_heads, dim=1)
+        scaling = float(getattr(amod, "scaling", head_dim ** -0.5))
+        scores = torch.matmul(q_tail, k_all.transpose(-2, -1)) * scaling
+        if attention_mask is not None and getattr(attention_mask, "ndim", 0) == 4:
+            scores = scores + attention_mask[:, :, q_start:, :seq_len]
+        else:
+            # Causal mask for the last `q_n` queries attending over `0..seq_len-1`.
+            q_pos = torch.arange(q_start, seq_len, device=scores.device).unsqueeze(1)
+            k_pos = torch.arange(seq_len, device=scores.device).unsqueeze(0)
+            causal_disallow = k_pos > q_pos
+            scores = scores.masked_fill(causal_disallow.unsqueeze(0).unsqueeze(0), torch.finfo(scores.dtype).min)
+        aw = torch.softmax(scores, dim=-1, dtype=torch.float32)
+        return aw[0].detach().cpu().numpy()
+
+
 def _run_prefill_probe_single(
     model: Any,
     attn_modules: list[Any],
@@ -393,15 +437,26 @@ def _run_prefill_probe_single(
     truth_ids: list[int],
     verify_mask_zero: bool,
 ) -> dict[str, Any]:
-    """Run one B=1 prefill pass streaming last-token hidden vecs & tail-4 attention rows to CPU."""
+    """Run one B=1 prefill pass streaming last-token hidden vecs & exact tail-4 attention rows to CPU.
+
+    Uses `sdpa` with `output_attentions=False` + `logits_to_keep=1` and computes the exact last-4-query
+    attention rows via `_compute_nope_tail_attention_weights` (~2 MB instead of ~5.5 GiB eager+recorder)
+    on NoPE attention layers (falling back to `eager` only on RoPE layers that pass `position_embeddings`).
+    """
     import inspect
     import torch  # type: ignore[import-not-found]
 
     need_attn = mode != "text_strip"
-    _set_attn_impl(model, "eager" if need_attn else "sdpa")
+    use_nope_tail = need_attn and all(
+        hasattr(m, "q_proj") and hasattr(m, "k_proj") and not hasattr(m, "rotary_emb")
+        and "position_embeddings" not in inspect.signature(m.forward).parameters
+        for m in attn_modules
+    )
+    _set_attn_impl(model, "sdpa" if (not need_attn or use_nope_tail) else "eager")
 
     prompt_len = int(input_ids.shape[-1])
     target_spans = [] if mode == "text_strip" else smap.spans_for_mode(mode)
+    # Register KV mask hooks FIRST so `kwargs["attention_mask"]` already includes our 4D bias when the tail hook reads it!
     mask_hooks = _register_batched_kv_mask_hooks(attn_modules, [target_spans], prompt_len, dampening_delta)
 
     captured_vecs: list[Any] = []
@@ -415,7 +470,15 @@ def _run_prefill_probe_single(
             return out_l
         probe_hooks.append(layer_mod.register_forward_hook(_cap_vec))
 
-    if need_attn:
+    if need_attn and use_nope_tail:
+        for amod in attn_modules:
+            def _cap_tail_pre(mod_a: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+                hs = kwargs.get("hidden_states", args[0] if args else None)
+                if hs is not None and getattr(hs, "ndim", 0) == 3:
+                    am = kwargs.get("attention_mask")
+                    captured_attns.append(_compute_nope_tail_attention_weights(mod_a, hs, am, q_tail_n=4))
+            probe_hooks.append(amod.register_forward_pre_hook(_cap_tail_pre, with_kwargs=True))
+    elif need_attn:
         for amod in attn_modules:
             def _cap_attn(_m: Any, _inp: Any, out_a: Any) -> Any:
                 if isinstance(out_a, tuple) and len(out_a) >= 2 and out_a[1] is not None:
@@ -430,7 +493,7 @@ def _run_prefill_probe_single(
     fwd_params = set(inspect.signature(model.forward).parameters)
     call_kw: dict[str, Any] = {
         "input_ids": input_ids,
-        "output_attentions": need_attn,
+        "output_attentions": (need_attn and not use_nope_tail),
         "output_hidden_states": False,
         "use_cache": False,
     }
