@@ -548,25 +548,34 @@ def _run_gpu(a: argparse.Namespace, spec: Any, fmt: Any, items: dict[str, Any]) 
 
     # Try native transformers implementation first (`trust_remote_code=False`) so fixed NemotronH
     # (`cache=DynamicCache`) is used instead of older remote code with the `past_key_values` bug!
+    import importlib.util
+
+    has_accelerate = importlib.util.find_spec("accelerate") is not None
+    load_kw: dict[str, Any] = {
+        "dtype": torch.bfloat16,
+        "attn_implementation": "eager",
+        "trust_remote_code": False,
+    }
+    if has_accelerate:
+        load_kw["device_map"] = "cuda:0"
+        load_kw["low_cpu_mem_usage"] = True
+
     try:
-        model = AutoModelForCausalLM.from_pretrained(
-            spec.hf_id,
-            dtype=torch.bfloat16,
-            attn_implementation="eager",
-            trust_remote_code=False,
-            device_map="auto",
-        )
+        model = AutoModelForCausalLM.from_pretrained(spec.hf_id, **load_kw)
         loaded_native = True
     except Exception as exc:
+        if spec.arch == "hybrid_mamba_transformer":
+            raise RuntimeError(
+                f"Native transformers load failed for {spec.hf_id} (refusing broken trust_remote_code=True fallback): "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
         print(f"[E4] native load unavailable ({type(exc).__name__}: {exc}); falling back to trust_remote_code={spec.trust_remote_code}", flush=True)
-        model = AutoModelForCausalLM.from_pretrained(
-            spec.hf_id,
-            dtype=torch.bfloat16,
-            attn_implementation="eager",
-            trust_remote_code=spec.trust_remote_code,
-            device_map="auto",
-        )
+        load_kw["trust_remote_code"] = spec.trust_remote_code
+        model = AutoModelForCausalLM.from_pretrained(spec.hf_id, **load_kw)
         loaded_native = False
+
+    if not has_accelerate:
+        model = model.to("cuda:0")
 
     model.eval()
     runner = E4WhiteBoxRunner(model, spec.key)

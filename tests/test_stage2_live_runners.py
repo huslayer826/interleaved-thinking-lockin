@@ -520,6 +520,7 @@ esac
     exec_log = (state_dir / "exec_stdin.log").read_text(encoding="utf-8")
     assert "session=it-ow-l4-e4r1" in drv_log
     assert "max_sec=10500 max_units=8.2" in drv_log
+    assert "uv pip install -q --python /content/venv/bin/python accelerate" in exec_log
     assert "run_e4_whitebox.py --model nemotron-nano-9b-v2" in exec_log
     assert "--copy-index 0 --strip-batch-size 4 --timing-gate-episodes 4 --max-budget-sec 9600" in exec_log
 
