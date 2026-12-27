@@ -109,8 +109,10 @@ case "${1:-}" in
     ;;
   push)
     sess="$2"; shift 2; own "$sess"
-    git archive --format=tar.gz -o /tmp/itlock_s2_push.tgz HEAD -- itlock scripts tests pyproject.toml
-    c_to 180 upload -s "$sess" /tmp/itlock_s2_push.tgz /content/itlock.tgz
+    local_push_tgz="/tmp/itlock_s2_push_${sess}_$$.tgz"
+    git archive --format=tar.gz -o "$local_push_tgz" HEAD -- itlock scripts tests pyproject.toml
+    c_to 180 upload -s "$sess" "$local_push_tgz" /content/itlock.tgz
+    rm -f "$local_push_tgz"
     moves=""
     for extra in "$@"; do
       base="$(basename "$extra")"
@@ -148,9 +150,11 @@ PY
   pull)
     sess="$2"; rdir="$3"; ldir="$4"; own "$sess"
     mkdir -p "$ldir"
+    local_out_tgz="/tmp/itlock_s2_out_${sess}_$$.tgz"
     run_py_bash "$sess" "cd '$rdir' && tar czf /tmp/itlock_s2_out.tgz ." 180
-    c_to 240 download -s "$sess" /tmp/itlock_s2_out.tgz /tmp/itlock_s2_out.tgz
-    tar xzf /tmp/itlock_s2_out.tgz -C "$ldir"
+    c_to 240 download -s "$sess" /tmp/itlock_s2_out.tgz "$local_out_tgz"
+    tar xzf "$local_out_tgz" -C "$ldir"
+    rm -f "$local_out_tgz"
     ls -la "$ldir"
     ;;
   pullfile)

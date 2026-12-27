@@ -148,8 +148,32 @@ bootstrap_and_handoff() {
     sleep 5
   done
   if [ "$started_ok" -ne 1 ]; then
-    log "ERROR: failed to launch detached E4 job on $sess after 3 attempts; stopping VM cleanly"
-    COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$sess" >> "$LOG" 2>&1 || true
+    log "ERROR: failed to launch detached E4 job on $sess after 3 attempts; retrying stop until confirmed gone (keeping supervisor pid=$sup_pid alive)"
+    local stop_t0 stop_now stop_el stop_att=0 stop_confirmed=0 sess_out sess_rc stop_sleep="${E4_STOP_RETRY_SEC:-30}"
+    stop_t0=$(date +%s)
+    while true; do
+      stop_att=$((stop_att + 1))
+      COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" stop "$sess" >> "$LOG" 2>&1 || true
+      sess_out=$(COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" sessions 2>/dev/null)
+      sess_rc=$?
+      if [ "$sess_rc" -eq 0 ] && ! printf '%s\n' "$sess_out" | grep -qF "$sess"; then
+        stop_confirmed=1
+        break
+      fi
+      stop_now=$(date +%s)
+      stop_el=$((stop_now - stop_t0))
+      if [ "$stop_el" -ge "$eff_max_sec" ]; then
+        break
+      fi
+      log "WARN: start-failure stop not yet confirmed for $sess (attempt=${stop_att}, sessions_rc=${sess_rc}, elapsed=${stop_el}s/${eff_max_sec}s); retrying in ${stop_sleep}s"
+      sleep "$stop_sleep"
+    done
+    if [ "$stop_confirmed" -eq 1 ]; then
+      log "CONFIRMED_STOPPED $sess after start failure (${stop_att} attempt(s)); now stopping supervisor pid=$sup_pid"
+      kill "$sup_pid" 2>/dev/null || true
+    else
+      log "STOP_UNCONFIRMED $sess after start failure (${stop_att} attempts / ${eff_max_sec}s); leaving supervisor pid=$sup_pid running"
+    fi
   fi
 
   log "DRIVER_HANDOFF_COMPLETE account=$ACCOUNT sess=$sess sup_pid=$sup_pid"
@@ -232,9 +256,13 @@ while true; do
     continue
   fi
 
-  # Before every request on friend's account, confirm Paper 1 hasn't restarted its runner.
+  # Before every request, confirm the priority owner hasn't returned (Paper 1 on fr, Paper 2 on ow).
   if [ "$ACCOUNT" = "fr" ] && pgrep -f "run_confidence\.py|run_e1\.py" >/dev/null 2>&1; then
     log "STOPPED_OWNER_RETURNED Paper 1 runner detected on friend account; yielding immediately"
+    rm -f "$PIDFILE"
+    exit 0
+  elif [ "$ACCOUNT" = "ow" ] && pgrep -f "authority\.colab\.driver" >/dev/null 2>&1; then
+    log "STOPPED_OWNER_RETURNED Paper 2 driver detected on Omar account; yielding immediately"
     rm -f "$PIDFILE"
     exit 0
   fi
