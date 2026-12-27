@@ -385,3 +385,99 @@ esac
     assert "bash scripts/colab_setup.sh && /content/venv/bin/python scripts/stage2/run_e3_live.py" in exec_log
 
 
+def test_e4_stratified_selector_timing_gate_and_driver(tmp_path: Path) -> None:
+    """Verify pre-registered E4 copy_index=0 selector (96 eps, 48 archetypes), timing gate, and E4 driver."""
+    import importlib.util
+    import os
+    import time
+    from itlock.crossover.items import build_items
+
+    spec = importlib.util.spec_from_file_location("run_e4_whitebox", ROOT / "scripts" / "stage2" / "run_e4_whitebox.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    nemo_eps = ROOT / "results" / "crossover" / "test_nemotron-nano-9b-v2" / "episodes.jsonl.gz"
+    items = {it.item_id: it for it in build_items("test")}
+    sel = mod.select_e4_conflict_episodes(nemo_eps, items, copy_index=0)
+    assert len(sel) == 96
+    assert len({r["archetype_id"] for r in sel}) == 48
+    by_dom = {}
+    by_dir = {}
+    for r in sel:
+        by_dom[r["domain"]] = by_dom.get(r["domain"], 0) + 1
+        d = f"{r['prior']}->{r['truth']}"
+        by_dir[d] = by_dir.get(d, 0) + 1
+    assert by_dom == {"api": 24, "code": 24, "config": 24, "database": 24}
+    assert by_dir == {"x->y": 48, "y->x": 48}
+
+    # Timing gate check: 4 eps in 260s (65s/ep) + 480s setup -> 6720s <= 9600s PASS; 4 eps in 600s -> 14880s ABORT.
+    ok_fast, proj_fast = mod.check_timing_gate(260.0, 4, 96, 480.0, 9600.0)
+    assert ok_fast and abs(proj_fast - 6720.0) < 1e-6
+    ok_slow, proj_slow = mod.check_timing_gate(600.0, 4, 96, 480.0, 9600.0)
+    assert not ok_slow and proj_slow > 9600.0
+
+    # Fake-colab test of colab_e4_driver.sh.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    fake_pmset = bin_dir / "pmset"
+    fake_pmset.write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    fake_pmset.chmod(0o755)
+    fake_colab = bin_dir / "colab"
+    fake_colab.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state_dir}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config|-c) shift 2 ;;
+    --logtostderr) shift 1 ;;
+    *) break ;;
+  esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage) echo "Current balance: 817.77 compute units"; echo "Active assignments: 0"; exit 0 ;;
+  new) touch "$STATE/allocated"; echo "[colab] Session READY."; exit 0 ;;
+  sessions) [ -f "$STATE/allocated" ] && echo "it-ow-l4-e4r1  RUNNING" || echo "No active sessions"; exit 0 ;;
+  upload|ls|download) exit 0 ;;
+  exec) cat >> "$STATE/exec_stdin.log"; echo "---" >> "$STATE/exec_stdin.log"; exit 0 ;;
+  stop) rm -f "$STATE/allocated"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake_colab.chmod(0o755)
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["E4_DRIVER_LOG"] = str(tmp_path / "e4_drv.log")
+    env["E4_DRIVER_PIDFILE"] = str(tmp_path / "e4_drv.pid")
+    env["E4_STATEFILE"] = str(tmp_path / "e4_state.txt")
+    env["SUPERVISOR_LOG"] = str(tmp_path / "e4_sup.log")
+    env["SUPERVISOR_PIDFILE"] = str(tmp_path / "e4_sup.pid")
+
+    r = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "1"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0
+    if (tmp_path / "e4_sup.pid").exists():
+        try:
+            os.kill(int((tmp_path / "e4_sup.pid").read_text().strip()), 15)
+        except Exception:
+            pass
+    drv_log = (tmp_path / "e4_drv.log").read_text(encoding="utf-8")
+    exec_log = (state_dir / "exec_stdin.log").read_text(encoding="utf-8")
+    assert "session=it-ow-l4-e4r1" in drv_log
+    assert "max_sec=10500 max_units=8.2" in drv_log
+    assert "run_e4_whitebox.py --model nemotron-nano-9b-v2" in exec_log
+    assert "--copy-index 0 --strip-batch-size 4 --timing-gate-episodes 4 --max-budget-sec 9600" in exec_log
+
+
+
