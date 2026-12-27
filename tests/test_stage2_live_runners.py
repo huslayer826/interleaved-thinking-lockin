@@ -591,8 +591,89 @@ esac
     fr_log = (tmp_path / "e4_drv_fr.log").read_text(encoding="utf-8")
     assert "ENV_CRED=/tmp/fake_adc.json" in fr_calls
     assert "--auth adc" in fr_calls
-    assert "ACCOUNT_VERIFIED account=fr prefix=it-fr-l4-e4r balance=365.40" in fr_log
+    assert "ACCOUNT_VERIFIED account=fr gpu_order='L4' balance=365.40" in fr_log
     assert "ALLOCATED account=fr session=it-fr-l4-e4r1" in fr_log
+
+
+def test_colab_e4_driver_a100_adopt_and_stop(tmp_path: Path) -> None:
+    """Verify A100+L4 E4 driver adopts timed-out it-fr-a100-e4r11, sets max_units=28, and stops on start fail."""
+    import os
+    import time
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+    (bin_dir / "pmset").write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    (bin_dir / "pmset").chmod(0o755)
+    fc = bin_dir / "colab"
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage) echo "Current balance: 363.39 compute units"; echo "Active assignments: 0"; exit 0 ;;
+  new) touch "$STATE/a100_live"; exit 124 ;;
+  sessions)
+    if [ -f "$STATE/a100_live" ]; then
+      n=$(cat "$STATE/sn" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/sn"
+      [ "$n" -eq 1 ] && exit 1
+      echo "it-fr-a100-e4r11  RUNNING"
+    else
+      echo "No active sessions"
+    fi
+    exit 0 ;;
+  upload) exit 0 ;;
+  exec)
+    body=$(cat)
+    if echo "$body" | grep -q "STARTED_REMOTE_PID"; then exit 1; fi
+    exit 0 ;;
+  stop) echo "STOPPED:$*" > "$STATE/stopped"; rm -f "$STATE/a100_live"; exit 0 ;;
+  *) exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+
+    env = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_ACCOUNT="fr",
+        COLAB_FR_CRED="/tmp/fake_adc.json",
+        E4_GPU_ORDER="A100 L4",
+        E4_WAIT_GATE="0",
+        E4_HARD_VM_OFF_EPOCH=str(int(time.time()) + 20000),
+        E4_DRIVER_LOG=str(tmp_path / "drv_a100.log"),
+        E4_DRIVER_PIDFILE=str(tmp_path / "drv_a100.pid"),
+        E4_STATEFILE=str(tmp_path / "st_a100.txt"),
+        SUPERVISOR_LOG=str(tmp_path / "sup_a100.log"),
+        SUPERVISOR_PIDFILE=str(tmp_path / "sup_a100.pid"),
+    )
+    r = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "11"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert r.returncode == 0
+    if (tmp_path / "sup_a100.pid").exists():
+        try:
+            os.kill(int((tmp_path / "sup_a100.pid").read_text().strip()), 15)
+        except Exception:
+            pass
+    log1 = (tmp_path / "drv_a100.log").read_text(encoding="utf-8")
+    assert "TRY_11 requesting A100 account=fr session=it-fr-a100-e4r11" in log1
+    assert "sessions check failed rc=1" in log1
+    assert "ALLOCATED account=fr session=it-fr-a100-e4r11" in log1
+    assert "max_sec=10500 max_units=28" in log1
+    assert (state / "stopped").exists() and "it-fr-a100-e4r11" in (state / "stopped").read_text(encoding="utf-8")
+
 
 
 

@@ -1,29 +1,14 @@
 #!/usr/bin/env bash
 # Detached Mac-side waiter + acquisition + bootstrap driver for Paper 3 Stage-2 Block E4
-# (`Nemotron-Nano-9B-v2`, 1x L4 24GB, pre-registered copy_index=0 -> 96 paired conflict episodes).
+# (`Nemotron-Nano-9B-v2`, 1x A100 40GB or 1x L4 24GB, pre-registered copy_index=0 -> 96 paired conflict episodes).
 #
-# Supports BOTH Omar's account (`COLAB_ACCOUNT=ow`, prefix `it-ow-l4-e4r<N>`) and the expiring
-# friend's account (`COLAB_ACCOUNT=fr`, prefix `it-fr-l4-e4r<N>`, `--auth adc` + isolated session file).
-#
-# Protocol guarantees:
-#   1. Pre-search wait gate (`E4_WAIT_GATE=1`, default 1):
-#      - For `ow`: waits until `! pgrep -f authority.colab.driver` AND `Active assignments: 0`
-#        hold on 2 consecutive checks `WAIT_POLL_SEC` (300s) apart.
-#      - For `fr`: verifies balance < 500 (sanity check confirming friend's ~365-unit account, NOT Omar's),
-#        and waits until `! pgrep -f 'run_confidence\.py|run_e1\.py'` AND `Active assignments: 0`
-#        hold on 2 consecutive checks `WAIT_POLL_SEC` (300s) apart.
-#   2. Never issues a request after CUTOFF_EPOCH (default 2026-12-27 04:30:00 EST) or past
-#      SEARCH_WINDOW_SEC (default 7200s) from search start; clamps supervisor max_sec so the VM
-#      is guaranteed off before HARD_VM_OFF_EPOCH (default 2026-12-27 07:30:00 EST).
-#   3. Retries `colab sessions` until it gets a clear rc=0 answer; after every `new_probe` (even
-#      on timeout) AND whenever the account appears busy, checks whether an `it-<acct>-l4-e4r*`
-#      session of ours already exists and adopts it immediately with `colab_supervisor.sh`.
-#   4. Launches HTTP-sync `colab_supervisor.sh` IMMEDIATELY (before upload/setup) with `COLAB_ACCOUNT`
-#      propagated and runs `colab_setup.sh` + optional prebuilt-wheel fast Mamba kernels +
-#      `run_e4_whitebox.py` (with 4-episode timing gate `--max-budget-sec 9600`) as ONE detached VM job.
+# Supports BOTH Omar's account (`COLAB_ACCOUNT=ow`) and the expiring friend's account (`COLAB_ACCOUNT=fr`,
+# `--auth adc` + isolated session file). Supports multi-GPU probing via `E4_GPU_ORDER` (e.g., `"A100 L4"`
+# on friend's account or `"L4"` on Omar's account), with per-GPU unit caps (`E4_MAX_UNITS_A100=28`,
+# `E4_MAX_UNITS_L4=8.2`) and >=330s spacing between requests of ANY GPU type.
 #
 # Usage:
-#   COLAB_ACCOUNT=fr|ow nohup bash scripts/stage2/colab_e4_driver.sh [cutoff_epoch] [max_sec] [max_units] [space_sec] [start_try] </dev/null >/dev/null 2>&1 &
+#   COLAB_ACCOUNT=fr E4_GPU_ORDER="A100 L4" nohup bash scripts/stage2/colab_e4_driver.sh [cutoff_epoch] [max_sec] [max_units_l4] [space_sec] [start_try] </dev/null >/dev/null 2>&1 &
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -35,19 +20,20 @@ case "$ACCOUNT" in
   ow|fr) export COLAB_ACCOUNT="$ACCOUNT" ;;
   *) echo "unsupported COLAB_ACCOUNT='$ACCOUNT' (use ow|fr)" >&2; exit 2 ;;
 esac
-PREFIX="it-${ACCOUNT}-l4-e4r"
 
 DEFAULT_CUTOFF=$(python3 -c "import datetime; print(int(datetime.datetime(2026,12,27,4,30,0).timestamp()))")
 DEFAULT_VM_OFF=$(python3 -c "import datetime; print(int(datetime.datetime(2026,12,27,7,30,0).timestamp()))")
 CUTOFF_EPOCH="${1:-$DEFAULT_CUTOFF}"
 MAX_SEC="${2:-10500}"
-MAX_UNITS="${3:-8.2}"
+MAX_UNITS_L4="${E4_MAX_UNITS_L4:-${3:-8.2}}"
+MAX_UNITS_A100="${E4_MAX_UNITS_A100:-28}"
 SPACE_SEC="${4:-330}"
 START_TRY="${5:-1}"
 HARD_VM_OFF_EPOCH="${E4_HARD_VM_OFF_EPOCH:-$DEFAULT_VM_OFF}"
-SEARCH_WINDOW_SEC="${E4_SEARCH_WINDOW_SEC:-7200}"
+SEARCH_WINDOW_SEC="${E4_SEARCH_WINDOW_SEC:-10800}"
 WAIT_GATE="${E4_WAIT_GATE:-${E4_WAIT_FOR_P2:-1}}"
 WAIT_POLL_SEC="${E4_WAIT_POLL_SEC:-300}"
+GPU_ORDER="${E4_GPU_ORDER:-L4}"
 
 mkdir -p "$ROOT/.aris/local" "$ROOT/results/stage2_raw/e4_nemotron-nano-9b-v2"
 LOG="${E4_DRIVER_LOG:-$ROOT/.aris/local/e4_driver_${ACCOUNT}.log}"
@@ -76,7 +62,15 @@ get_clear_sessions() {
 
 find_own_e4_session() {
   local sess_list="$1"
-  printf '%s\n' "$sess_list" | grep -oE "${PREFIX}[0-9]+" | head -1 || true
+  printf '%s\n' "$sess_list" | grep -oE "it-${ACCOUNT}-(a100|l4)-e4r[0-9]+" | head -1 || true
+}
+
+units_cap_for_session() {
+  local sess="$1"
+  case "$sess" in
+    it-*-a100-*) printf '%s' "$MAX_UNITS_A100" ;;
+    *) printf '%s' "$MAX_UNITS_L4" ;;
+  esac
 }
 
 verify_account_balance_guard() {
@@ -91,12 +85,12 @@ verify_account_balance_guard() {
       exit 3
     fi
   fi
-  log "ACCOUNT_VERIFIED account=$ACCOUNT prefix=$PREFIX balance=${bal:-?}"
+  log "ACCOUNT_VERIFIED account=$ACCOUNT gpu_order='$GPU_ORDER' balance=${bal:-?}"
 }
 
 bootstrap_and_handoff() {
   local sess="$1"
-  local start_ts start_bal now_s eff_max_sec sup_pid remote_cmd s_try started_ok
+  local start_ts start_bal now_s eff_max_sec eff_max_units sup_pid remote_cmd s_try started_ok
   start_ts=$(date '+%Y-%m-%d %H:%M:%S %Z')
   start_bal=$(COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" balance 2>/dev/null || echo "?")
   now_s=$(date +%s)
@@ -110,16 +104,18 @@ bootstrap_and_handoff() {
     eff_max_sec=60
   fi
   [ "$eff_max_sec" -lt 60 ] && eff_max_sec=60
+  eff_max_units="$(units_cap_for_session "$sess")"
 
-  log "ALLOCATED account=$ACCOUNT session=$sess start='$start_ts' balance=$start_bal eff_max_sec=$eff_max_sec max_units=$MAX_UNITS"
-  printf 'account=%s\nsession=%s\nstart=%s\nbalance=%s\neff_max_sec=%s\n' "$ACCOUNT" "$sess" "$start_ts" "$start_bal" "$eff_max_sec" > "$STATEFILE"
+  log "ALLOCATED account=$ACCOUNT session=$sess start='$start_ts' balance=$start_bal eff_max_sec=$eff_max_sec max_units=$eff_max_units"
+  printf 'account=%s\nsession=%s\nstart=%s\nbalance=%s\neff_max_sec=%s\nmax_units=%s\n' \
+    "$ACCOUNT" "$sess" "$start_ts" "$start_bal" "$eff_max_sec" "$eff_max_units" > "$STATEFILE"
 
-  # 1. Start detached HTTP-sync supervisor IMMEDIATELY (BEFORE upload & setup!) with COLAB_ACCOUNT set.
+  # 1. Start detached HTTP-sync supervisor IMMEDIATELY (BEFORE upload & setup!) with exact per-GPU cap.
   COLAB_ACCOUNT="$ACCOUNT" nohup bash "$ROOT/scripts/stage2/colab_supervisor.sh" \
     "$sess" e4_nemo9b /content/out/e4_nemotron-nano-9b-v2 "$ROOT/results/stage2_raw/e4_nemotron-nano-9b-v2" \
-    "$eff_max_sec" "$MAX_UNITS" 180 </dev/null >/dev/null 2>&1 &
+    "$eff_max_sec" "$eff_max_units" 180 </dev/null >/dev/null 2>&1 &
   sup_pid=$!
-  log "SUPERVISOR_LAUNCHED pid=$sup_pid account=$ACCOUNT sess=$sess max_sec=$eff_max_sec max_units=$MAX_UNITS"
+  log "SUPERVISOR_LAUNCHED pid=$sup_pid account=$ACCOUNT sess=$sess max_sec=$eff_max_sec max_units=$eff_max_units"
   printf 'supervisor_pid=%s\n' "$sup_pid" >> "$STATEFILE"
 
   # 2. Push code + Stage-1 Nemotron episodes.
@@ -139,6 +135,7 @@ bootstrap_and_handoff() {
   fi
 
   # 4. Launch setup + optional prebuilt-wheel fast Mamba kernels + E4 as ONE detached VM job (`Popen`).
+  #    Batch sizes (B=5 KV-mask, B=4 strip) and 4-episode timing gate stay identical across L4 and A100.
   log "STARTING detached setup + run_e4_whitebox.py on $sess"
   remote_cmd="bash scripts/colab_setup.sh && (uv pip install -q --python /content/venv/bin/python --only-binary=:all: causal-conv1d mamba-ssm 2>&1 || echo '[E4] no prebuilt mamba/conv1d wheel; using torch fallback') && /content/venv/bin/python scripts/stage2/run_e4_whitebox.py --model nemotron-nano-9b-v2 --episodes /content/inputs/episodes.jsonl.gz --split test --copy-index 0 --strip-batch-size 4 --timing-gate-episodes 4 --max-budget-sec 9600 --max-new-tokens 2048 --out /content/out/e4_nemotron-nano-9b-v2"
   started_ok=0
@@ -160,10 +157,10 @@ bootstrap_and_handoff() {
   exit 0
 }
 
-log "DRIVER_STARTED pid=$$ account=$ACCOUNT prefix=$PREFIX cutoff_epoch=$CUTOFF_EPOCH hard_vm_off=$HARD_VM_OFF_EPOCH max_sec=$MAX_SEC max_units=$MAX_UNITS space_sec=$SPACE_SEC start_try=$START_TRY wait_gate=$WAIT_GATE"
+log "DRIVER_STARTED pid=$$ account=$ACCOUNT gpu_order='$GPU_ORDER' cutoff_epoch=$CUTOFF_EPOCH hard_vm_off=$HARD_VM_OFF_EPOCH max_sec=$MAX_SEC max_units_l4=$MAX_UNITS_L4 max_units_a100=$MAX_UNITS_A100 space_sec=$SPACE_SEC start_try=$START_TRY wait_gate=$WAIT_GATE"
 verify_account_balance_guard
 
-# Phase 0: Wait until BOTH priority-owner process absent AND Active assignments: 0 hold on 2 checks ~5m apart.
+# Phase 0: Optional wait gate (both priority owner absent & Active assignments: 0 on 2 checks 5m apart).
 if [ "$WAIT_GATE" = "1" ]; then
   CLEAR_STREAK=0
   while [ "$CLEAR_STREAK" -lt 2 ]; do
@@ -200,7 +197,7 @@ if [ "$WAIT_GATE" = "1" ]; then
       sleep "$WAIT_POLL_SEC"
     fi
   done
-  log "WAIT_GATE_PASSED starting 2-hour L4 search window on account=$ACCOUNT"
+  log "WAIT_GATE_PASSED starting L4/A100 search window on account=$ACCOUNT"
 fi
 
 SEARCH_START=$(date +%s)
@@ -208,9 +205,19 @@ SEARCH_END=$((SEARCH_START + SEARCH_WINDOW_SEC))
 if [ "$CUTOFF_EPOCH" -lt "$SEARCH_END" ]; then
   SEARCH_END="$CUTOFF_EPOCH"
 fi
-log "SEARCH_WINDOW account=$ACCOUNT start=$SEARCH_START end=$SEARCH_END"
+log "SEARCH_WINDOW account=$ACCOUNT start=$SEARCH_START end=$SEARCH_END gpu_order='$GPU_ORDER'"
+
+if [ "${E4_INITIAL_DELAY_SEC:-0}" -gt 0 ]; then
+  log "INITIAL_DELAY sleeping ${E4_INITIAL_DELAY_SEC}s to preserve >=330s spacing from prior driver"
+  sleep "${E4_INITIAL_DELAY_SEC}"
+fi
+
+# Parse GPU_ORDER into array for clean round-robin probing (>=330s between requests of ANY type).
+read -r -a GPU_ARR <<< "$GPU_ORDER"
+N_GPUS=${#GPU_ARR[@]}
 
 TRY=$((START_TRY - 1))
+IDX=0
 while true; do
   NOW=$(date +%s)
   if [ "$NOW" -ge "$SEARCH_END" ]; then
@@ -247,11 +254,14 @@ while true; do
     continue
   fi
 
+  GPU="${GPU_ARR[$((IDX % N_GPUS))]}"
+  IDX=$((IDX + 1))
+  GPU_TAG=$(printf '%s' "$GPU" | tr 'A-Z' 'a-z')
   TRY=$((TRY + 1))
-  SESS="${PREFIX}${TRY}"
-  log "TRY_${TRY} requesting L4 account=$ACCOUNT session=$SESS"
+  SESS="it-${ACCOUNT}-${GPU_TAG}-e4r${TRY}"
+  log "TRY_${TRY} requesting ${GPU} account=$ACCOUNT session=$SESS"
 
-  OUT=$(COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" new_probe L4 "$SESS" 75 2>&1 || true)
+  OUT=$(COLAB_ACCOUNT="$ACCOUNT" bash "$ROOT/scripts/stage2/colab_s2.sh" new_probe "$GPU" "$SESS" 75 2>&1 || true)
   if printf '%s\n' "$OUT" | grep -qiE "precondition failed|too many active sessions"; then
     if CLEAR_SESS=$(get_clear_sessions); then
       OWN_LIVE=$(find_own_e4_session "$CLEAR_SESS")
@@ -277,6 +287,6 @@ while true; do
   fi
 
   SUMMARY=$(printf '%s\n' "$OUT" | grep -aE 'Response:|WARNING|Error|Exception' | tail -2 | tr '\n' ' ' | cut -c1-180)
-  log "TRY_${TRY} no_capacity ($SUMMARY); sleeping ${SPACE_SEC}s"
+  log "TRY_${TRY} no_capacity gpu=${GPU} ($SUMMARY); sleeping ${SPACE_SEC}s"
   sleep "$SPACE_SEC"
 done
