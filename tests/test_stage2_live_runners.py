@@ -499,6 +499,7 @@ esac
     env["E4_DRIVER_LOG"] = str(tmp_path / "e4_drv.log")
     env["E4_DRIVER_PIDFILE"] = str(tmp_path / "e4_drv.pid")
     env["E4_STATEFILE"] = str(tmp_path / "e4_state.txt")
+    env["E4_LOCAL_OUT"] = str(tmp_path / "e4_out")
     env["E4_WAIT_FOR_P2"] = "0"
     env["E4_HARD_VM_OFF_EPOCH"] = str(int(time.time()) + 20000)
     env["SUPERVISOR_LOG"] = str(tmp_path / "e4_sup.log")
@@ -522,7 +523,7 @@ esac
     assert "max_sec=10500 max_units=8.2" in drv_log
     assert "uv pip install -q --python /content/venv/bin/python accelerate" in exec_log
     assert "run_e4_whitebox.py --model nemotron-nano-9b-v2" in exec_log
-    assert "--copy-index 0 --strip-batch-size 4 --timing-gate-episodes 4 --max-budget-sec 9600" in exec_log
+    assert "--copy-index 0 --kv-batch-size 3 --strip-batch-size 4 --timing-gate-episodes 4 --max-budget-sec 19000" in exec_log
 
     # Also test orphaned-VM adoption: if `new` exits 124 (timeout) YET created `it-ow-l4-e4r2` anyway,
     # AND the first `sessions` call fails before the second succeeds, the driver MUST adopt it!
@@ -685,6 +686,7 @@ esac
         COLAB_ACCOUNT="fr",
         COLAB_FR_CRED="/tmp/fake_adc.json",
         E4_GPU_ORDER="A100 L4",
+        E4_LOCAL_OUT=str(tmp_path / "e4_a100_out"),
         E4_WAIT_GATE="0",
         E4_HARD_VM_OFF_EPOCH=str(int(time.time()) + 20000),
         E4_DRIVER_LOG=str(tmp_path / "drv_a100.log"),
@@ -1194,6 +1196,158 @@ esac
     assert "start-failure stop not yet confirmed for it-fr-a100-e2r1 (attempt=1" in drv2_log
     assert "start-failure stop not yet confirmed for it-fr-a100-e2r1 (attempt=3" in drv2_log
     assert "CONFIRMED_STOPPED it-fr-a100-e2r1 after start failure (4 attempt(s))" in drv2_log
+
+
+def test_colab_e4_multi_session_cap_resume_and_stop_on_gate_abort(tmp_path: Path) -> None:
+    """Verify E4 multi-session stops on timing-gate EXIT 2 and auto-resumes Session 2 on max_seconds_reached."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "pmset").write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    (bin_dir / "pmset").chmod(0o755)
+    fc = bin_dir / "colab"
+
+    # Case A: Session 1 exits with EXIT 2 (timing gate abort) -> MUST NOT request session 2!
+    st_a = tmp_path / "st_a"
+    st_a.mkdir()
+    out_a = tmp_path / "out_a"
+    out_a.mkdir()
+    sup_a = tmp_path / "sup_a"
+    sup_a.mkdir()
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st_a}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage)
+    echo "Current balance: 809.10 compute units"
+    [ -f "$STATE/live" ] && echo "Active assignments: 1" || echo "Active assignments: 0"
+    exit 0 ;;
+  new)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/new_n"
+    echo "it-ow-l4-e4r$((124+n))" > "$STATE/live"
+    echo "[colab] Session READY."; exit 0 ;;
+  sessions) [ -f "$STATE/live" ] && echo "$(cat "$STATE/live")  RUNNING" || echo "No active sessions"; exit 0 ;;
+  download)
+    rfile="$3"; lfile="$4"
+    case "$rfile" in
+      *.log) printf '[E4] TIMING_GATE ABORT\\nEXIT 2\\n' > "$lfile" ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+  ls) echo ""; exit 0 ;;
+  upload|exec) exit 0 ;;
+  stop) rm -f "$STATE/live"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    env_a = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_LOCK_DIR=str(tmp_path / "cli_a.lock"),
+        COLAB_ACCOUNT="ow",
+        E4_GPU_ORDER="L4",
+        E4_WAIT_GATE="0",
+        E4_LOCAL_OUT=str(out_a),
+        E4_MULTI_SESSION="1",
+        E4_MAX_SESSIONS="2",
+        E4_MAX_TOTAL_UNITS="16.0",
+        E4_MAX_UNITS_L4="8.0",
+        E4_HARD_VM_OFF_EPOCH=str(int(time.time()) + 20000),
+        E4_DRIVER_LOG=str(tmp_path / "e4_a.log"),
+        E4_DRIVER_PIDFILE=str(tmp_path / "e4_a.pid"),
+        E4_STATEFILE=str(tmp_path / "e4_st_a.txt"),
+        SUPERVISOR_LOG_DIR=str(sup_a),
+        E4_SUP_POLL_SEC="1",
+        E4_SUP_WAIT_POLL_SEC="1",
+    )
+    ra = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 120), "60", "8.0", "1", "125"],
+        cwd=ROOT,
+        env=env_a,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert ra.returncode == 1
+    assert (st_a / "new_n").read_text().strip() == "1"
+    log_a = (tmp_path / "e4_a.log").read_text(encoding="utf-8")
+    assert "outcome=STOP_ERROR detail=nonzero_exit_2" in log_a
+    assert "STOPPED_ON_SESSION_ERROR" in log_a
+
+    # Case B: Session 1 hits max_seconds_reached (with saved e4_records.jsonl) -> resumes Session 2 and completes!
+    st_b = tmp_path / "st_b"
+    st_b.mkdir()
+    out_b = tmp_path / "out_b"
+    out_b.mkdir()
+    (out_b / "e4_records.jsonl").write_text('{"item_id":"x"}\n', encoding="utf-8")
+    sup_b = tmp_path / "sup_b"
+    sup_b.mkdir()
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st_b}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage)
+    echo "Current balance: 809.10 compute units"
+    [ -f "$STATE/live" ] && echo "Active assignments: 1" || echo "Active assignments: 0"
+    exit 0 ;;
+  new)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/new_n"
+    echo "it-ow-l4-e4r$((124+n))" > "$STATE/live"
+    echo "[colab] Session READY."; exit 0 ;;
+  sessions) [ -f "$STATE/live" ] && echo "$(cat "$STATE/live")  RUNNING" || echo "No active sessions"; exit 0 ;;
+  download)
+    rfile="$3"; lfile="$4"
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 1)
+    case "$rfile" in
+      *.log) [ "$n" -eq 1 ] && printf '[E4] running\\n' > "$lfile" || printf 'DONE E4\\nEXIT 0\\n' > "$lfile" ;;
+      *e4_summary.json) [ "$n" -ge 2 ] && printf '{{"ok":true}}\\n' > "$lfile" || exit 1 ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+  ls)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 1)
+    [ "$n" -ge 2 ] && printf 'e4_summary.json\\n' || echo ""
+    exit 0 ;;
+  upload|exec) exit 0 ;;
+  stop) rm -f "$STATE/live"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    env_b = dict(
+        env_a,
+        COLAB_LOCK_DIR=str(tmp_path / "cli_b.lock"),
+        E4_LOCAL_OUT=str(out_b),
+        E4_DRIVER_LOG=str(tmp_path / "e4_b.log"),
+        E4_DRIVER_PIDFILE=str(tmp_path / "e4_b.pid"),
+        E4_STATEFILE=str(tmp_path / "e4_st_b.txt"),
+        SUPERVISOR_LOG_DIR=str(sup_b),
+        E4_MIN_EFF_SEC="4",
+    )
+    rb = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 120), "4", "8.0", "1", "125"],
+        cwd=ROOT,
+        env=env_b,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert rb.returncode == 0
+    assert (st_b / "new_n").read_text().strip() == "2"
+    log_b = (tmp_path / "e4_b.log").read_text(encoding="utf-8")
+    assert "UPLOADING resume file e4_records.jsonl (1 rows)" in log_b
+    assert "E4_COMPLETE" in log_b
+
 
 
 
