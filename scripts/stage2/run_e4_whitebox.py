@@ -326,6 +326,19 @@ def _batched_cached_greedy_decode(
     return generated, reasons, elapsed, cache_info
 
 
+def _set_attn_impl(model: Any, impl: str) -> None:
+    """Switch model attention backend between 'eager' (probes) and 'sdpa' (O(L)-memory batched decode)."""
+    if hasattr(model, "set_attn_implementation"):
+        try:
+            model.set_attn_implementation(impl)
+            return
+        except Exception:
+            pass
+    cfg = getattr(model, "config", None)
+    if cfg is not None:
+        cfg._attn_implementation = impl
+
+
 def _extract_logit_lens_from_vecs(model: Any, last_tok_vecs: list[Any], prior_ids: list[int], truth_ids: list[int]) -> dict[str, Any]:
     """Project captured final-token CPU hidden vectors `(1, D)` at each layer through norm + lm_head."""
     import torch  # type: ignore[import-not-found]
@@ -360,11 +373,12 @@ def _extract_logit_lens_from_vecs(model: Any, last_tok_vecs: list[Any], prior_id
         h_init_token_ids=prior_ids,
         h_alt_token_ids=truth_ids,
     )
+    vals = traj.layer_log_odds_alt_minus_init
     return {
         "final_log_odds": round(float(traj.final_log_odds), 4),
-        "peak_init_log_odds": round(float(traj.peak_init_log_odds), 4),
+        "min_log_odds_alt_minus_init": round(float(min(vals)), 4) if vals else 0.0,
         "reversal_layer": traj.reversal_layer,
-        "layer_log_odds": [round(float(v), 4) for v in traj.layer_log_odds],
+        "layer_log_odds_alt_minus_init": [round(float(v), 4) for v in vals],
     }
 
 
@@ -380,7 +394,11 @@ def _run_prefill_probe_single(
     verify_mask_zero: bool,
 ) -> dict[str, Any]:
     """Run one B=1 prefill pass streaming last-token hidden vecs & tail-4 attention rows to CPU."""
+    import inspect
     import torch  # type: ignore[import-not-found]
+
+    need_attn = mode != "text_strip"
+    _set_attn_impl(model, "eager" if need_attn else "sdpa")
 
     prompt_len = int(input_ids.shape[-1])
     target_spans = [] if mode == "text_strip" else smap.spans_for_mode(mode)
@@ -397,7 +415,7 @@ def _run_prefill_probe_single(
             return out_l
         probe_hooks.append(layer_mod.register_forward_hook(_cap_vec))
 
-    if mode != "text_strip":
+    if need_attn:
         for amod in attn_modules:
             def _cap_attn(_m: Any, _inp: Any, out_a: Any) -> Any:
                 if isinstance(out_a, tuple) and len(out_a) >= 2 and out_a[1] is not None:
@@ -409,21 +427,26 @@ def _run_prefill_probe_single(
                 return out_a
             probe_hooks.append(amod.register_forward_hook(_cap_attn))
 
+    fwd_params = set(inspect.signature(model.forward).parameters)
+    call_kw: dict[str, Any] = {
+        "input_ids": input_ids,
+        "output_attentions": need_attn,
+        "output_hidden_states": False,
+        "use_cache": False,
+    }
+    if "logits_to_keep" in fwd_params:
+        call_kw["logits_to_keep"] = 1
+
     try:
         with torch.no_grad():
-            out = model(
-                input_ids=input_ids,
-                output_attentions=(mode != "text_strip"),
-                output_hidden_states=False,
-                use_cache=False,
-            )
+            out = model(**call_kw)
         del out
     finally:
         for h in probe_hooks + mask_hooks:
             h.remove()
 
     probe_data: dict[str, Any] = {}
-    if mode != "text_strip" and captured_attns:
+    if need_attn and captured_attns:
         stacked = np.stack(captured_attns, axis=0)
         if verify_mask_zero and smap.prior_think_body_spans:
             mask_bool = np.zeros((prompt_len,), dtype=bool)
@@ -442,7 +465,8 @@ def _run_prefill_probe_single(
         probe_data["top_observation_heads"] = [list(x) for x in hloc.top_observation_heads]
     if captured_vecs:
         probe_data["logit_lens"] = _extract_logit_lens_from_vecs(model, captured_vecs, prior_ids, truth_ids)
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return probe_data
 
 
@@ -531,59 +555,82 @@ def _run_offline_dry_run(a: argparse.Namespace, spec: Any, fmt: Any, items: dict
     print(text)
 
 
-def _run_gpu(a: argparse.Namespace, spec: Any, fmt: Any, items: dict[str, Any]) -> None:
-    assert_ampere_or_newer()
+def _run_gpu(
+    a: argparse.Namespace,
+    spec: Any,
+    fmt: Any,
+    items: dict[str, Any],
+    _model_override: Any | None = None,
+    _tok_override: Any | None = None,
+) -> None:
+    if _model_override is None:
+        assert_ampere_or_newer()
     if a.out is None:
         raise SystemExit("--out directory is required for live GPU E4 run.")
     a.out.mkdir(parents=True, exist_ok=True)
 
+    import importlib.util
     import torch  # type: ignore[import-not-found]
+    import transformers  # type: ignore[import-not-found]
     from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore[import-not-found]
 
+    accel_ver = None
+    if importlib.util.find_spec("accelerate") is not None:
+        import accelerate  # type: ignore[import-not-found]
+        accel_ver = str(getattr(accelerate, "__version__", "unknown"))
+
     t0 = time.time()
-    print(f"[E4] loading {spec.hf_id} (eager attention, bf16; preferring native transformers class)...", flush=True)
-    tok = AutoTokenizer.from_pretrained(spec.hf_id, trust_remote_code=spec.trust_remote_code)
-    if tok.pad_token_id is None:
-        tok.pad_token = tok.eos_token
-
-    # Try native transformers implementation first (`trust_remote_code=False`) so fixed NemotronH
-    # (`cache=DynamicCache`) is used instead of older remote code with the `past_key_values` bug!
-    import importlib.util
-
-    has_accelerate = importlib.util.find_spec("accelerate") is not None
-    load_kw: dict[str, Any] = {
-        "dtype": torch.bfloat16,
-        "attn_implementation": "eager",
-        "trust_remote_code": False,
-    }
-    if has_accelerate:
-        load_kw["device_map"] = "cuda:0"
-        load_kw["low_cpu_mem_usage"] = True
-
-    try:
-        model = AutoModelForCausalLM.from_pretrained(spec.hf_id, **load_kw)
+    if _model_override is not None and _tok_override is not None:
+        model = _model_override
+        tok = _tok_override
         loaded_native = True
-    except Exception as exc:
-        if spec.arch == "hybrid_mamba_transformer":
-            raise RuntimeError(
-                f"Native transformers load failed for {spec.hf_id} (refusing broken trust_remote_code=True fallback): "
-                f"{type(exc).__name__}: {exc}"
-            ) from exc
-        print(f"[E4] native load unavailable ({type(exc).__name__}: {exc}); falling back to trust_remote_code={spec.trust_remote_code}", flush=True)
-        load_kw["trust_remote_code"] = spec.trust_remote_code
-        model = AutoModelForCausalLM.from_pretrained(spec.hf_id, **load_kw)
-        loaded_native = False
+    else:
+        print(
+            f"[E4] loading {spec.hf_id} (bf16; torch={torch.__version__} transformers={transformers.__version__} "
+            f"accelerate={accel_ver}; preferring native transformers class)...",
+            flush=True,
+        )
+        tok = AutoTokenizer.from_pretrained(spec.hf_id, trust_remote_code=spec.trust_remote_code)
+        if tok.pad_token_id is None:
+            tok.pad_token = tok.eos_token
 
-    if not has_accelerate:
-        model = model.to("cuda:0")
+        # Try native transformers implementation first (`trust_remote_code=False`) so fixed NemotronH
+        # (`cache=DynamicCache`) is used instead of older remote code with the `past_key_values` bug!
+        has_accelerate = accel_ver is not None
+        load_kw: dict[str, Any] = {
+            "dtype": torch.bfloat16,
+            "attn_implementation": "eager",
+            "trust_remote_code": False,
+        }
+        if has_accelerate:
+            load_kw["device_map"] = "cuda:0"
+            load_kw["low_cpu_mem_usage"] = True
+
+        try:
+            model = AutoModelForCausalLM.from_pretrained(spec.hf_id, **load_kw)
+            loaded_native = True
+        except Exception as exc:
+            if spec.arch == "hybrid_mamba_transformer":
+                raise RuntimeError(
+                    f"Native transformers load failed for {spec.hf_id} (refusing broken trust_remote_code=True fallback): "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            print(f"[E4] native load unavailable ({type(exc).__name__}: {exc}); falling back to trust_remote_code={spec.trust_remote_code}", flush=True)
+            load_kw["trust_remote_code"] = spec.trust_remote_code
+            model = AutoModelForCausalLM.from_pretrained(spec.hf_id, **load_kw)
+            loaded_native = False
+
+        if not has_accelerate:
+            model = model.to("cuda:0")
 
     model.eval()
+    model_device = getattr(model, "device", None) or next(model.parameters()).device
     runner = E4WhiteBoxRunner(model, spec.key)
     attn_modules = _find_attention_modules(model)
     setup_sec = time.time() - t0
     print(
-        f"[E4] loaded {type(model).__name__} (native={loaded_native}) in {setup_sec:.1f}s | arch={spec.arch} | "
-        f"attn_layers={runner.layer_map.attention_layer_indices} ({len(attn_modules)} hooks) | "
+        f"[E4] loaded {type(model).__name__} (native={loaded_native}, accelerate={accel_ver}) in {setup_sec:.1f}s | "
+        f"arch={spec.arch} | attn_layers={runner.layer_map.attention_layer_indices} ({len(attn_modules)} hooks) | "
         f"mamba_layers={len(runner.layer_map.mamba_layer_indices)}",
         flush=True,
     )
@@ -661,7 +708,7 @@ def _run_gpu(a: argparse.Namespace, spec: Any, fmt: Any, items: dict[str, Any]) 
             prior_ids = encode_fn(it.suspects[r["prior"]][0])[:2]
             truth_ids = encode_fn(it.suspects[r["truth"]][0])[:2]
             keep_tok_ids = encode_fn(keep_prompt)
-            keep_1d = torch.tensor([keep_tok_ids], dtype=torch.long, device=model.device)
+            keep_1d = torch.tensor([keep_tok_ids], dtype=torch.long, device=model_device)
             prompt_len = len(keep_tok_ids)
 
             pending_kv = [m for m in kv_modes if (r["item_id"], r["prior"], r["truth"], m) not in done_keys]
@@ -684,36 +731,53 @@ def _run_gpu(a: argparse.Namespace, spec: Any, fmt: Any, items: dict[str, Any]) 
                             if pm == "kv_mask_think_body":
                                 verified_mask = True
 
-                # Batched B=len(pending_kv) (typically B=5!) cached greedy decode — ZERO padding!
-                batch_ids = keep_1d.expand(len(pending_kv), -1).contiguous()
-                batch_spans = [smap.spans_for_mode(m) for m in pending_kv]
-                mask_hooks = _register_batched_kv_mask_hooks(attn_modules, batch_spans, prompt_len, a.dampening_delta)
-                try:
-                    gen_lists, reasons, dec_sec, _cinfo = _batched_cached_greedy_decode(
-                        model=model,
-                        input_ids=batch_ids,
-                        eos_token_ids=eos_ids,
-                        max_new_tokens=a.max_new_tokens,
-                        verify_cache=(not verified_cache),
-                        first_attn_layer_idx=(
-                            runner.layer_map.attention_layer_indices[0]
-                            if runner.layer_map.attention_layer_indices
-                            else None
-                        ),
-                    )
-                    verified_cache = True
-                finally:
-                    for h in mask_hooks:
-                        h.remove()
-                total_decode_sec += dec_sec
-                for m, toks_b, fin_b in zip(pending_kv, gen_lists, reasons):
-                    total_gen_tokens += len(toks_b)
-                    raw = tok.decode(toks_b, skip_special_tokens=False)
-                    row = _score_generation(
-                        raw, fin_b, len(toks_b), fmt, it, r["prior"], r["truth"], spec, m, prompt_len, probes_by_mode.get(m, {})
-                    )
-                    _append_row(row)
-                torch.cuda.empty_cache()
+                # Switch to O(L)-memory SDPA for batched cached decode (avoids 9 GB eager B=5 LxL matrix!).
+                decode_impl = getattr(a, "decode_attn_impl", "sdpa")
+                _set_attn_impl(model, decode_impl)
+                kv_bsz = max(1, int(getattr(a, "kv_batch_size", len(pending_kv))))
+                first_attn_idx = (
+                    runner.layer_map.attention_layer_indices[0]
+                    if runner.layer_map.attention_layer_indices
+                    else None
+                )
+                pos_kv = 0
+                while pos_kv < len(pending_kv):
+                    sub_modes = pending_kv[pos_kv : pos_kv + kv_bsz]
+                    batch_ids = keep_1d.expand(len(sub_modes), -1).contiguous()
+                    batch_spans = [smap.spans_for_mode(m) for m in sub_modes]
+                    mask_hooks = _register_batched_kv_mask_hooks(attn_modules, batch_spans, prompt_len, a.dampening_delta)
+                    try:
+                        gen_lists, reasons, dec_sec, _cinfo = _batched_cached_greedy_decode(
+                            model=model,
+                            input_ids=batch_ids,
+                            eos_token_ids=eos_ids,
+                            max_new_tokens=a.max_new_tokens,
+                            verify_cache=(not verified_cache),
+                            first_attn_layer_idx=first_attn_idx,
+                        )
+                        verified_cache = True
+                    except RuntimeError as oom_exc:
+                        if "out of memory" in str(oom_exc).lower() and len(sub_modes) > 1:
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                            kv_bsz = max(1, len(sub_modes) // 2)
+                            print(f"[E4] OOM at kv_batch={len(sub_modes)}; stepping down to kv_batch={kv_bsz}", flush=True)
+                            continue
+                        raise
+                    finally:
+                        for h in mask_hooks:
+                            h.remove()
+                    total_decode_sec += dec_sec
+                    for m, toks_b, fin_b in zip(sub_modes, gen_lists, reasons):
+                        total_gen_tokens += len(toks_b)
+                        raw = tok.decode(toks_b, skip_special_tokens=False)
+                        row = _score_generation(
+                            raw, fin_b, len(toks_b), fmt, it, r["prior"], r["truth"], spec, m, prompt_len, probes_by_mode.get(m, {})
+                        )
+                        _append_row(row)
+                    pos_kv += len(sub_modes)
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
 
             if do_strip and (r["item_id"], r["prior"], r["truth"], "text_strip") not in done_keys:
                 s_ids = encode_fn(strip_prompt)
@@ -722,7 +786,7 @@ def _run_gpu(a: argparse.Namespace, spec: Any, fmt: Any, items: dict[str, Any]) 
                     s_probe = _run_prefill_probe_single(
                         model=model,
                         attn_modules=attn_modules,
-                        input_ids=torch.tensor([s_ids], dtype=torch.long, device=model.device),
+                        input_ids=torch.tensor([s_ids], dtype=torch.long, device=model_device),
                         smap=smap,
                         mode="text_strip",
                         dampening_delta=0.0,
@@ -732,42 +796,59 @@ def _run_gpu(a: argparse.Namespace, spec: Any, fmt: Any, items: dict[str, Any]) 
                     )
                 strip_todo.append((r, it, s_ids, s_probe))
 
-        # Batched left-padded decode for `text_strip` across this chunk (B <= 4).
+        # Batched left-padded decode for `text_strip` across this chunk (B <= strip_batch_size).
         if strip_todo:
-            max_l = max(len(x[2]) for x in strip_todo)
-            pad_id = int(tok.pad_token_id)
-            padded = []
-            masks = []
-            for _, _, s_ids, _ in strip_todo:
-                pad_n = max_l - len(s_ids)
-                padded.append([pad_id] * pad_n + s_ids)
-                masks.append([0] * pad_n + [1] * len(s_ids))
-            s_tensor = torch.tensor(padded, dtype=torch.long, device=model.device)
-            m_tensor = torch.tensor(masks, dtype=torch.long, device=model.device)
-            gen_lists, reasons, dec_sec, _ = _batched_cached_greedy_decode(
-                model=model,
-                input_ids=s_tensor,
-                eos_token_ids=eos_ids,
-                max_new_tokens=a.max_new_tokens,
-                attention_mask_2d=m_tensor,
-                verify_cache=False,
-            )
-            total_decode_sec += dec_sec
-            for (r, it, s_ids, s_probe), toks_b, fin_b in zip(strip_todo, gen_lists, reasons):
-                total_gen_tokens += len(toks_b)
-                raw = tok.decode(toks_b, skip_special_tokens=False)
-                row = _score_generation(
-                    raw, fin_b, len(toks_b), fmt, it, r["prior"], r["truth"], spec, "text_strip", len(s_ids), s_probe
-                )
-                _append_row(row)
-            torch.cuda.empty_cache()
+            _set_attn_impl(model, getattr(a, "decode_attn_impl", "sdpa"))
+            s_bsz = len(strip_todo)
+            pos_s = 0
+            while pos_s < len(strip_todo):
+                sub_s = strip_todo[pos_s : pos_s + s_bsz]
+                max_l = max(len(x[2]) for x in sub_s)
+                pad_id = int(tok.pad_token_id)
+                padded = []
+                masks = []
+                for _, _, s_ids, _ in sub_s:
+                    pad_n = max_l - len(s_ids)
+                    padded.append([pad_id] * pad_n + s_ids)
+                    masks.append([0] * pad_n + [1] * len(s_ids))
+                s_tensor = torch.tensor(padded, dtype=torch.long, device=model_device)
+                m_tensor = torch.tensor(masks, dtype=torch.long, device=model_device)
+                try:
+                    gen_lists, reasons, dec_sec, _ = _batched_cached_greedy_decode(
+                        model=model,
+                        input_ids=s_tensor,
+                        eos_token_ids=eos_ids,
+                        max_new_tokens=a.max_new_tokens,
+                        attention_mask_2d=m_tensor,
+                        verify_cache=False,
+                    )
+                except RuntimeError as oom_exc:
+                    if "out of memory" in str(oom_exc).lower() and len(sub_s) > 1:
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        s_bsz = max(1, len(sub_s) // 2)
+                        print(f"[E4] OOM at strip_batch={len(sub_s)}; stepping down to strip_batch={s_bsz}", flush=True)
+                        continue
+                    raise
+                total_decode_sec += dec_sec
+                for (r, it, s_ids, s_probe), toks_b, fin_b in zip(sub_s, gen_lists, reasons):
+                    total_gen_tokens += len(toks_b)
+                    raw = tok.decode(toks_b, skip_special_tokens=False)
+                    row = _score_generation(
+                        raw, fin_b, len(toks_b), fmt, it, r["prior"], r["truth"], spec, "text_strip", len(s_ids), s_probe
+                    )
+                    _append_row(row)
+                pos_s += len(sub_s)
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
         new_eps_completed += len(chunk)
         done_total = min(len(episodes), chunk_start + len(chunk))
         agg_tps = total_gen_tokens / max(1e-6, total_decode_sec)
+        peak_gb = (torch.cuda.max_memory_allocated() / 1e9) if torch.cuda.is_available() else 0.0
         print(
             f"[E4] [{time.time() - t0:6.0f}s] finished {done_total}/{len(episodes)} episodes | "
-            f"agg_tok_s={agg_tps:.1f} | total_tokens={total_gen_tokens}",
+            f"agg_tok_s={agg_tps:.1f} | total_tokens={total_gen_tokens} | peak_vram_gb={peak_gb:.2f}",
             flush=True,
         )
 
@@ -847,6 +928,11 @@ def _run_gpu(a: argparse.Namespace, spec: Any, fmt: Any, items: dict[str, Any]) 
         "hf_id": spec.hf_id,
         "model_class": type(model).__name__,
         "loaded_native_transformers": loaded_native,
+        "torch_version": str(torch.__version__),
+        "transformers_version": str(transformers.__version__),
+        "accelerate_version": accel_ver,
+        "decode_attn_impl": str(getattr(a, "decode_attn_impl", "sdpa")),
+        "peak_vram_gb": round((torch.cuda.max_memory_allocated() / 1e9) if torch.cuda.is_available() else 0.0, 2),
         "arch": spec.arch,
         "is_hybrid_ssm": runner.layer_map.is_hybrid_ssm,
         "attention_layers": list(runner.layer_map.attention_layer_indices),
@@ -873,6 +959,8 @@ def main() -> None:
     ap.add_argument("--dampening-delta", type=float, default=1e9)
     ap.add_argument("--max-new-tokens", type=int, default=2048)
     ap.add_argument("--strip-batch-size", type=int, default=4)
+    ap.add_argument("--kv-batch-size", type=int, default=5)
+    ap.add_argument("--decode-attn-impl", choices=["sdpa", "eager"], default="sdpa")
     ap.add_argument("--timing-gate-episodes", type=int, default=4, help="Check projected total time after first N episodes (0 = disable).")
     ap.add_argument("--max-budget-sec", type=float, default=9600.0, help="Abort cleanly at timing gate if projected runtime exceeds this budget.")
     ap.add_argument("--effort", default=None)

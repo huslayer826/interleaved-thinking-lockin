@@ -180,3 +180,174 @@ def test_e4_head_localization_and_ssm_decomposition() -> None:
     )
     assert abs(dec.attention_body_recovery_pp + dec.delimiter_conv_recovery_pp + dec.residual_ssm_or_dualstream_pp - dec.total_recovery_pp) < 1e-9
     assert abs(dec.attention_kv_fraction - (16.0 / 24.0)) < 1e-9
+
+
+def test_e4_run_gpu_end_to_end_cpu_nemotron_h(tmp_path: "Path") -> None:
+    """Exercise full `_run_gpu` path on CPU with a tiny 56-layer `NemotronHForCausalLM` across 4 real episodes."""
+    import argparse
+    import importlib.util
+    import json
+    from pathlib import Path
+
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from transformers import NemotronHConfig, NemotronHForCausalLM
+
+    root = Path(__file__).resolve().parents[1]
+    nemo_eps = root / "results" / "crossover" / "test_nemotron-nano-9b-v2" / "episodes.jsonl.gz"
+    if not nemo_eps.exists():
+        pytest.skip("Stage-1 Nemotron episodes archive not present")
+
+    spec_mod = importlib.util.spec_from_file_location("run_e4_whitebox", root / "scripts" / "stage2" / "run_e4_whitebox.py")
+    assert spec_mod and spec_mod.loader
+    mod = importlib.util.module_from_spec(spec_mod)
+    spec_mod.loader.exec_module(mod)
+
+    from itlock.models import validate_model_allowed
+    from itlock.stage2.formats_s2 import get_stage2_format
+
+    # Exact 56-layer Nemotron-Nano-9B-v2 hybrid layout: 4 attention layers at (14, 21, 30, 39), 27 Mamba-2, 25 MLP.
+    attn_pos = {14, 21, 30, 39}
+    pattern_chars: list[str] = []
+    m_left = 27
+    for idx in range(56):
+        if idx in attn_pos:
+            pattern_chars.append("*")
+        elif m_left > 0 and (idx % 2 == 0 or (56 - idx - sum(1 for a in attn_pos if a >= idx)) <= m_left):
+            pattern_chars.append("M")
+            m_left -= 1
+        else:
+            pattern_chars.append("-")
+    pattern = "".join(pattern_chars)
+    assert len(pattern) == 56 and pattern.count("*") == 4 and pattern.count("M") == 27
+
+    torch.manual_seed(0)
+    cfg = NemotronHConfig(
+        vocab_size=256,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=56,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+        mamba_num_heads=4,
+        mamba_head_dim=8,
+        ssm_state_size=8,
+        n_groups=1,
+        conv_kernel=4,
+        chunk_size=16,
+        hybrid_override_pattern=pattern,
+        use_cache=True,
+    )
+    model = NemotronHForCausalLM(cfg).eval()
+
+    class _TinyTok:
+        eos_token_id = 1
+        pad_token_id = 0
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            # Compact prefix-monotonic tokenization (~1 token per 16 chars) so 56-layer CPU test runs in seconds.
+            words = text.split()
+            if not words:
+                return [4]
+            return [4 + (sum(ord(c) for c in w) % 250) for w in words]
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+            return '<think>\nCheck live.\n</think>\n<TOOLCALL>[{"name": "submit", "arguments": {}}]</TOOLCALL>'
+
+        def convert_tokens_to_ids(self, tok_str: str) -> int:
+            return 2 if tok_str == "<SPECIAL_12>" else -1
+
+    tok = _TinyTok()
+    spec = validate_model_allowed("nemotron-nano-9b-v2")
+    fmt = get_stage2_format(spec.family)
+    items = {it.item_id: it for it in build_items("test")}
+
+    # 1. Verify SDPA vs Eager 4D KV-mask parity across all 5 modes in a single B=5 cached decode.
+    sample_ep = mod.select_e4_conflict_episodes(nemo_eps, items, copy_index=0, limit=1)[0]
+    it0 = items[sample_ep["item_id"]]
+    steps0 = [Step(s["think"], s["tool"], s["args"], s["result"], s["kind"]) for s in sample_ep["steps"][:4]]
+    prompt0 = fmt.render(tok, SYSTEM_PROMPT + RESULTS_RULE["visible"], it0.user_prompt, tool_schemas(it0), steps0, None)
+    smap0 = locate_multiturn_spans(prompt0, spec.family, lambda s: tok.encode(s, False), steps0[1].result, steps0[3].result, 4)
+    ids0 = tok.encode(prompt0, False)
+    batch0 = torch.tensor([ids0], dtype=torch.long).expand(len(E4_MODES), -1).contiguous()
+    spans0 = [smap0.spans_for_mode(m) for m in E4_MODES]
+    attn_mods = mod._find_attention_modules(model)
+    assert len(attn_mods) == 4
+
+    mod._set_attn_impl(model, "eager")
+    h_e = mod._register_batched_kv_mask_hooks(attn_mods, spans0, len(ids0), 1e9)
+    try:
+        gen_eager, _, _, _ = mod._batched_cached_greedy_decode(model, batch0, {1, 2}, 4, verify_cache=True, first_attn_layer_idx=14)
+    finally:
+        for h in h_e:
+            h.remove()
+
+    mod._set_attn_impl(model, "sdpa")
+    h_s = mod._register_batched_kv_mask_hooks(attn_mods, spans0, len(ids0), 1e9)
+    try:
+        gen_sdpa, _, _, _ = mod._batched_cached_greedy_decode(model, batch0, {1, 2}, 4, verify_cache=True, first_attn_layer_idx=14)
+        with torch.no_grad():
+            out_sdpa = model(input_ids=batch0, use_cache=False, logits_to_keep=1).logits[:, -1, :]
+    finally:
+        for h in h_s:
+            h.remove()
+    assert gen_sdpa == gen_eager, f"SDPA vs Eager mismatch: {gen_sdpa} != {gen_eager}"
+    # Verify 4D additive mask genuinely changes logits under SDPA (keep_baseline vs kv_mask_think_body).
+    max_mode_diff = float((out_sdpa[0] - out_sdpa[1]).abs().max().item())
+    assert max_mode_diff > 1e-4, f"SDPA ignored 4D KV mask (diff={max_mode_diff})"
+
+    # 2. Run FULL `_run_gpu` end-to-end across 4 real episodes, all 6 modes, probes, logit-lens, scoring, timing gate PASS, and summary!
+    out_dir = tmp_path / "e4_cpu_pass"
+    args_pass = argparse.Namespace(
+        model="nemotron-nano-9b-v2",
+        episodes=nemo_eps,
+        split="test",
+        copy_index=0,
+        limit=4,
+        modes=[*E4_MODES, "text_strip"],
+        dampening_delta=1e9,
+        max_new_tokens=4,
+        strip_batch_size=4,
+        kv_batch_size=5,
+        decode_attn_impl="sdpa",
+        timing_gate_episodes=4,
+        max_budget_sec=9600.0,
+        effort=None,
+        skip_probes=False,
+        offline_dry_run=False,
+        out=out_dir,
+    )
+    mod._run_gpu(args_pass, spec, fmt, items, _model_override=model, _tok_override=tok)
+
+    recs = [json.loads(ln) for ln in (out_dir / "e4_records.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(recs) == 24  # 4 episodes x 6 modes
+    probe_rows = [r for r in recs if r["mode"] in ("keep_baseline", "kv_mask_think_body", "kv_mask_think_plus_conv_buffer")]
+    assert len(probe_rows) == 12
+    for r in probe_rows:
+        pr = r["probe"]
+        assert "mean_think_mass" in pr and "mean_telemetry_mass" in pr and "mean_live_mass" in pr
+        assert "top_commitment_heads" in pr and "logit_lens" in pr
+        ll = pr["logit_lens"]
+        assert set(ll) == {"final_log_odds", "min_log_odds_alt_minus_init", "reversal_layer", "layer_log_odds_alt_minus_init"}
+        assert len(ll["layer_log_odds_alt_minus_init"]) == 56
+
+    summary = json.loads((out_dir / "e4_summary.json").read_text(encoding="utf-8"))
+    assert summary["model_class"] == "NemotronHForCausalLM"
+    assert summary["attention_layers"] == [14, 21, 30, 39]
+    assert summary["n_mamba_layers"] == 27
+    assert summary["decode_attn_impl"] == "sdpa"
+    assert summary["transformers_version"] == transformers.__version__
+    assert set(summary["modes"]) == set([*E4_MODES, "text_strip"])
+    assert summary["hybrid_ssm_decomposition"] is not None
+
+    # 3. Verify timing gate ABORT path when remaining episodes exceed max_budget_sec.
+    out_abort = tmp_path / "e4_cpu_abort"
+    args_abort = argparse.Namespace(**{**vars(args_pass), "limit": 5, "max_budget_sec": 0.0001, "skip_probes": True, "out": out_abort})
+    with pytest.raises(SystemExit) as exc_info:
+        mod._run_gpu(args_abort, spec, fmt, items, _model_override=model, _tok_override=tok)
+    assert exc_info.value.code == 2
+    abort_json = json.loads((out_abort / "e4_timing_abort.json").read_text(encoding="utf-8"))
+    assert abort_json["status"] == "TIMING_GATE_ABORT"
+    assert abort_json["done_episodes"] == 4 and abort_json["remaining_episodes"] == 1
+
