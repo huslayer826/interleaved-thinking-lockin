@@ -32,7 +32,8 @@ MAX_UNITS="$6"
 POLL_SEC="${7:-180}"
 
 case "$SESS" in
-  it-ow-*|it-fr-*) ;;
+  it-ow-*) export COLAB_ACCOUNT="${COLAB_ACCOUNT:-ow}" ;;
+  it-fr-*) export COLAB_ACCOUNT="${COLAB_ACCOUNT:-fr}" ;;
   *) echo "refusing: '$SESS' is not an it-ow-* or it-fr-* session" >&2; exit 2 ;;
 esac
 

@@ -535,8 +535,64 @@ esac
             pass
     drv2_log = (tmp_path / "e4_drv2.log").read_text(encoding="utf-8")
     assert "sessions check failed rc=1" in drv2_log
-    assert "ALLOCATED session=it-ow-l4-e4r2" in drv2_log
+    assert "ALLOCATED account=ow session=it-ow-l4-e4r2" in drv2_log
     assert "SUPERVISOR_LAUNCHED" in drv2_log
+
+    # Test COLAB_ACCOUNT=fr uses `--auth adc`, `GOOGLE_APPLICATION_CREDENTIALS`, prefix `it-fr-l4-e4r1`,
+    # and enforces balance < 500 guard (confirming friend's account rather than Omar's).
+    fake_colab_fr = bin_dir / "colab"
+    fake_colab_fr.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state_dir}"
+echo "ENV_CRED=${{GOOGLE_APPLICATION_CREDENTIALS:-}} ARGS=$*" >> "$STATE/fr_calls.log"
+AUTH=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --auth) AUTH="$2"; shift 2 ;;
+    --config|-c) shift 2 ;;
+    --logtostderr) shift 1 ;;
+    *) break ;;
+  esac
+done
+[ "$AUTH" = "adc" ] || {{ echo "missing --auth adc" >&2; exit 9; }}
+cmd="$1"; shift
+case "$cmd" in
+  usage) echo "Current balance: 365.40 compute units"; echo "Active assignments: 0"; exit 0 ;;
+  new) touch "$STATE/allocated_fr"; echo "[colab] Session READY."; exit 0 ;;
+  sessions) [ -f "$STATE/allocated_fr" ] && echo "it-fr-l4-e4r1  RUNNING" || echo "No active sessions"; exit 0 ;;
+  upload|ls|download|exec|stop) exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake_colab_fr.chmod(0o755)
+    env_fr = dict(env)
+    env_fr["COLAB_ACCOUNT"] = "fr"
+    env_fr["COLAB_FR_CRED"] = "/tmp/fake_adc.json"
+    env_fr["E4_DRIVER_LOG"] = str(tmp_path / "e4_drv_fr.log")
+    env_fr["E4_STATEFILE"] = str(tmp_path / "e4_state_fr.txt")
+    env_fr["SUPERVISOR_LOG"] = str(tmp_path / "e4_sup_fr.log")
+    env_fr["SUPERVISOR_PIDFILE"] = str(tmp_path / "e4_sup_fr.pid")
+    r_fr = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "1"],
+        cwd=ROOT,
+        env=env_fr,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r_fr.returncode == 0
+    if (tmp_path / "e4_sup_fr.pid").exists():
+        try:
+            os.kill(int((tmp_path / "e4_sup_fr.pid").read_text().strip()), 15)
+        except Exception:
+            pass
+    fr_calls = (state_dir / "fr_calls.log").read_text(encoding="utf-8")
+    fr_log = (tmp_path / "e4_drv_fr.log").read_text(encoding="utf-8")
+    assert "ENV_CRED=/tmp/fake_adc.json" in fr_calls
+    assert "--auth adc" in fr_calls
+    assert "ACCOUNT_VERIFIED account=fr prefix=it-fr-l4-e4r balance=365.40" in fr_log
+    assert "ALLOCATED account=fr session=it-fr-l4-e4r1" in fr_log
 
 
 

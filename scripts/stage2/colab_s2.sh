@@ -21,15 +21,18 @@ export SSL_CERT_FILE=/etc/ssl/cert.pem
 ACCOUNT="${COLAB_ACCOUNT:-ow}"
 if [ "$ACCOUNT" = "fr" ]; then
   CFG="${COLAB_CFG:-$ROOT/.aris/local/colab_sessions_fr.json}"
-  OAUTH="${COLAB_OAUTH:-}"
+  LOCKNAME="colab_cli_fr.lock"
+  FR_CRED="${COLAB_FR_CRED:-$HOME/.config/colab-cli-friend/adc.json}"
 else
   CFG="${COLAB_CFG:-$ROOT/.aris/local/colab_sessions.json}"
-  OAUTH="${COLAB_OAUTH:-}"
+  LOCKNAME="colab_cli.lock"
+  FR_CRED=""
 fi
+OAUTH="${COLAB_OAUTH:-}"
 
 c_to() {
   local tsec="$1"; shift
-  local lockdir="$ROOT/.aris/local/colab_cli.lock"
+  local lockdir="$ROOT/.aris/local/$LOCKNAME"
   mkdir -p "$ROOT/.aris/local"
   local waited=0
   while ! mkdir "$lockdir" 2>/dev/null; do
@@ -49,7 +52,9 @@ c_to() {
   done
   echo "$$" > "$lockdir/pid"
   local rc=0
-  if [ -n "$OAUTH" ]; then
+  if [ "$ACCOUNT" = "fr" ]; then
+    GOOGLE_APPLICATION_CREDENTIALS="$FR_CRED" timeout "$tsec" colab --auth adc --config "$CFG" "$@" || rc=$?
+  elif [ -n "$OAUTH" ]; then
     timeout "$tsec" colab --config "$CFG" -c "$OAUTH" "$@" || rc=$?
   else
     timeout "$tsec" colab --config "$CFG" "$@" || rc=$?
