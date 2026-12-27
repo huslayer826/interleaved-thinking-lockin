@@ -675,5 +675,148 @@ esac
     assert (state / "stopped").exists() and "it-fr-a100-e4r11" in (state / "stopped").read_text(encoding="utf-8")
 
 
+def test_colab_e2_driver_a100_resume_and_smoke(tmp_path: Path) -> None:
+    """Verify E2 driver sets A100 cap=28, isolates smoke dir/tag, logs GPU ledger, uses chunk=256, and uploads cache on resume."""
+    import os
+    import time
+
+    # 1. Verify --min-submitted-pp 90.0 smoke gate fails (exit 2) when mock doesn't reach submission.
+    r_gate = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "stage2" / "run_e2_crossover_v2.py"),
+            "--model",
+            "nemotron-nano-9b-v2",
+            "--split",
+            "dev",
+            "--horizon",
+            "extended_7turn",
+            "--copies",
+            "1",
+            "--limit",
+            "1",
+            "--policies",
+            "keep",
+            "--results",
+            "visible",
+            "--max-steps",
+            "2",
+            "--cache-chunk",
+            "256",
+            "--min-submitted-pp",
+            "90.0",
+            "--offline-mock",
+            "--out",
+            str(tmp_path / "smoke_fail"),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r_gate.returncode == 2
+    assert "FAIL_SMOKE_GATE" in r_gate.stdout
+    assert "calls/s" in r_gate.stdout and "tok/s" in r_gate.stdout
+
+    # 2. Fake-colab test of colab_e2_driver.sh (fresh with isolated smoke gate, then resume with cache.jsonl).
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+    local_out = tmp_path / "e2_out"
+    local_out.mkdir()
+    (bin_dir / "pmset").write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    (bin_dir / "pmset").chmod(0o755)
+    fc = bin_dir / "colab"
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+echo "CMD:$cmd $*" >> "$STATE/calls.log"
+case "$cmd" in
+  usage) echo "Current balance: 363.39 compute units"; echo "Active assignments: 0"; exit 0 ;;
+  new) touch "$STATE/live"; echo "[colab] Session READY."; exit 0 ;;
+  sessions) [ -f "$STATE/live" ] && echo "it-fr-a100-e2r1  RUNNING" || echo "No active sessions"; exit 0 ;;
+  upload|ls|download) exit 0 ;;
+  exec) cat >> "$STATE/exec_stdin.log"; echo "---" >> "$STATE/exec_stdin.log"; exit 0 ;;
+  stop) rm -f "$STATE/live"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+
+    env = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_ACCOUNT="fr",
+        COLAB_FR_CRED="/tmp/fake_adc.json",
+        E2_GPU_ORDER="A100 L4",
+        E2_MODEL="gpt-oss-20b",
+        E2_HORIZON="extended_7turn",
+        E2_LOCAL_OUT=str(local_out),
+        E2_HARD_VM_OFF_EPOCH=str(int(time.time()) + 20000),
+        E2_DRIVER_LOG=str(tmp_path / "e2_drv1.log"),
+        E2_DRIVER_PIDFILE=str(tmp_path / "e2_drv1.pid"),
+        E2_STATEFILE=str(tmp_path / "e2_st1.txt"),
+        SUPERVISOR_LOG=str(tmp_path / "e2_sup1.log"),
+        SUPERVISOR_PIDFILE=str(tmp_path / "e2_sup1.pid"),
+    )
+    r1 = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "1"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=35,
+    )
+    assert r1.returncode == 0
+    if (tmp_path / "e2_sup1.pid").exists():
+        try:
+            os.kill(int((tmp_path / "e2_sup1.pid").read_text().strip()), 15)
+        except Exception:
+            pass
+    log1 = (tmp_path / "e2_drv1.log").read_text(encoding="utf-8")
+    exec1 = (state / "exec_stdin.log").read_text(encoding="utf-8")
+    hist1 = (local_out / "session_history.jsonl").read_text(encoding="utf-8")
+    assert "ALLOCATED account=fr session=it-fr-a100-e2r1 gpu_type=A100-40GB" in log1
+    assert "max_sec=10500 max_units=28.00" in log1
+    assert "--limit 1 --policies keep strip --results visible notes" in exec1
+    assert "--min-submitted-pp 90.0 --out /content/out/e2_gpt-oss-20b_extended_7turn_smoke" in exec1
+    assert "--cache-chunk 256" in exec1
+    assert '"gpu_type": "A100-40GB"' in hist1
+
+    # Resume run: pre-existing cache.jsonl is uploaded and smoke check is skipped.
+    (local_out / "cache.jsonl").write_text('["k","t","stop",1]\n', encoding="utf-8")
+    (state / "exec_stdin.log").write_text("", encoding="utf-8")
+    (state / "live").unlink(missing_ok=True)
+    env["E2_DRIVER_LOG"] = str(tmp_path / "e2_drv2.log")
+    env["SUPERVISOR_LOG"] = str(tmp_path / "e2_sup2.log")
+    env["SUPERVISOR_PIDFILE"] = str(tmp_path / "e2_sup2.pid")
+    r2 = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "1", "1"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=35,
+    )
+    assert r2.returncode == 0
+    if (tmp_path / "e2_sup2.pid").exists():
+        try:
+            os.kill(int((tmp_path / "e2_sup2.pid").read_text().strip()), 15)
+        except Exception:
+            pass
+    log2 = (tmp_path / "e2_drv2.log").read_text(encoding="utf-8")
+    exec2 = (state / "exec_stdin.log").read_text(encoding="utf-8")
+    assert "UPLOADING resume file cache.jsonl (1 rows)" in log2
+    assert "--min-submitted-pp 90.0" not in exec2
+    assert "run_e2_crossover_v2.py --model gpt-oss-20b --split test --horizon extended_7turn" in exec2
+
+
+
 
 

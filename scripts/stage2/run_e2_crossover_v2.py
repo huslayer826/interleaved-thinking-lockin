@@ -78,11 +78,14 @@ def run_v2(
             fmt.render(tok, e.system(), e.item.user_prompt, tool_schemas_v2(e.item), e.view(), effort)
             for e in active
         ]
+        t_turn = time.time()
         unique = list(dict.fromkeys(prompts))
         outs = dict(zip(unique, cache(unique, max_tokens, 0.0, 1.0, 0)))
         fresh: list[tuple[Step, str]] = []
+        turn_toks = 0
         for e, prompt in zip(active, prompts):
             raw, finish, n_tok = outs[prompt]
+            turn_toks += int(n_tok)
             parsed = fmt.parse(raw)
             entry: dict[str, Any] = {
                 "turn": turn,
@@ -113,15 +116,23 @@ def run_v2(
                 e.submission = score_submission_v2(e.item, e.prior, e.truth, parsed.args)
         todo = [p for p in dict.fromkeys(p for _, p in fresh) if p not in notes]
         if todo:
+            note_outs = cache(todo, max_tokens, 0.0, 1.0, 0)
+            turn_toks += sum(int(n) for _, _, n in note_outs)
             notes.update(
                 {
                     p: (fmt.answer(raw) if finish == "stop" else "", n)
-                    for p, (raw, finish, n) in zip(todo, cache(todo, max_tokens, 0.0, 1.0, 0))
+                    for p, (raw, finish, n) in zip(todo, note_outs)
                 }
             )
         for step, p in fresh:
             step.note, step.note_tokens = notes[p]
-        print(f"[E2] [{time.time() - t_start:6.0f}s] turn {turn}: {len(unique) + len(todo)} gens (active={len(active)})", flush=True)
+        dt_turn = max(time.time() - t_turn, 1e-6)
+        n_calls = len(unique) + len(todo)
+        print(
+            f"[E2] [{time.time() - t_start:6.0f}s] turn {turn}: {n_calls} gens "
+            f"({n_calls / dt_turn:.2f} calls/s, {turn_toks / dt_turn:.1f} tok/s, active={len(active)})",
+            flush=True,
+        )
     for e in episodes:
         if e.status == "running":
             e.status = "out_of_steps"
@@ -174,6 +185,8 @@ def main() -> None:
     ap.add_argument("--gpu-mem", type=float, default=0.90)
     ap.add_argument("--tensor-parallel-size", type=int, default=1)
     ap.add_argument("--effort", default=None)
+    ap.add_argument("--cache-chunk", type=int, default=256)
+    ap.add_argument("--min-submitted-pp", type=float, default=0.0, help="If >0, exit 2 when overall submitted_pp is below threshold (useful for dev smoke gates).")
     ap.add_argument("--offline-mock", action="store_true")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -194,7 +207,7 @@ def main() -> None:
     t0 = time.time()
     if a.offline_mock:
         tok = None
-        cache = Stage2Cache(a.out / "cache.jsonl", _mock_generate)
+        cache = Stage2Cache(a.out / "cache.jsonl", _mock_generate, chunk=a.cache_chunk)
     else:
         engine = Stage2VLLMEngine(
             spec.key,
@@ -203,7 +216,7 @@ def main() -> None:
             tensor_parallel_size=a.tensor_parallel_size,
         )
         tok = engine.tok
-        cache = Stage2Cache(a.out / "cache.jsonl", engine.generate)
+        cache = Stage2Cache(a.out / "cache.jsonl", engine.generate, chunk=a.cache_chunk)
 
     eps = [
         EpisodeV2(it, p, t, POLICIES[pol], res)
@@ -243,6 +256,7 @@ def main() -> None:
                     "lock_in_ci": [round(l_ci["lo"] * 100.0, 2), round(l_ci["hi"] * 100.0, 2)],
                 }
 
+    overall_sub_pp = round(float(np.mean([r["status"] == "submitted" for r in recs])) * 100.0, 2) if recs else 0.0
     summary = {
         "model": spec.key,
         "hf_id": spec.hf_id,
@@ -250,13 +264,17 @@ def main() -> None:
         "horizon": a.horizon,
         "n_items": len(items),
         "n_episodes": len(recs),
+        "overall_submitted_pp": overall_sub_pp,
         "fingerprint": fingerprint_v2(items),
         "seconds": round(time.time() - t0, 1),
         "reused_generations": cache.reused,
         "cells": cells,
     }
     (a.out / "e2_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"DONE E2 {spec.key} ({a.split}/{a.horizon}) in {summary['seconds']}s", flush=True)
+    print(f"DONE E2 {spec.key} ({a.split}/{a.horizon}) submitted={overall_sub_pp}% in {summary['seconds']}s", flush=True)
+    if a.min_submitted_pp > 0.0 and overall_sub_pp < a.min_submitted_pp:
+        print(f"[E2] FAIL_SMOKE_GATE overall_submitted_pp={overall_sub_pp} < {a.min_submitted_pp}", flush=True)
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
