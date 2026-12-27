@@ -12,6 +12,7 @@
 #   poll <session> <tag>
 #   pull <session> <remote_dir> <local_dir>
 #   pullfile <session> <remote_file> <local_file>
+#   pushfile <session> <local_file> <remote_file>
 #   stop <session>
 #   status
 set -euo pipefail
@@ -45,8 +46,8 @@ c_to() {
     fi
     sleep 1
     waited=$((waited + 1))
-    if [ "$waited" -ge 320 ]; then
-      echo "colab_cli lock timeout after 320s (owner=${owner:-?})" >&2
+    if [ "$waited" -ge 360 ]; then
+      echo "colab_cli lock timeout after 360s (owner=${owner:-?})" >&2
       return 124
     fi
   done
@@ -186,10 +187,79 @@ PY
     ;;
   pushfile)
     sess="$2"; lfile="$3"; rfile="$4"; own "$sess"
+    if [ ! -f "$lfile" ]; then
+      echo "pushfile: local file missing: $lfile" >&2
+      exit 1
+    fi
+    lsize=$(stat -f '%z' "$lfile" 2>/dev/null || stat -c '%s' "$lfile" 2>/dev/null || echo -1)
+    if [ "${lsize:- -1}" -lt 0 ]; then
+      echo "pushfile: cannot stat local file: $lfile" >&2
+      exit 1
+    fi
     rdir="$(dirname "$rfile")"
     base="$(basename "$rfile")"
-    c_to 180 upload -s "$sess" "$lfile" "/content/_up_${base}"
-    run_py_bash "$sess" "mkdir -p '$rdir' && mv '/content/_up_${base}' '$rfile' && ls -lh '$rfile'" 90
+    up_tmp="/content/_up_${base}"
+    max_tries="${COLAB_PUSHFILE_TRIES:-5}"
+    retry_sleep="${COLAB_PUSHFILE_RETRY_SEC:-5}"
+    up_timeout="${COLAB_PUSHFILE_UPLOAD_TIMEOUT:-300}"
+    verified=0
+    upload_ok=0
+    exec_fail_streak=0
+    for try_i in $(seq 1 "$max_tries"); do
+      if [ "$upload_ok" -eq 0 ]; then
+        if c_to "$up_timeout" upload -s "$sess" "$lfile" "$up_tmp"; then
+          upload_ok=1
+          exec_fail_streak=0
+        else
+          echo "WARN: pushfile upload failed for $lfile -> $rfile (try ${try_i}/${max_tries})" >&2
+        fi
+      fi
+      if [ "$upload_ok" -eq 1 ]; then
+        exec_out=$(run_py_bash "$sess" "mkdir -p '$rdir' && { [ -f '$up_tmp' ] && mv -f '$up_tmp' '$rfile' || true; } && sz=\$(stat -c '%s' '$rfile' 2>/dev/null || echo -1); echo \"PUSHFILE_SIZE=\$sz\"" 90 2>/dev/null || true)
+        rsize=$(printf '%s\n' "$exec_out" | sed -n 's/^PUSHFILE_SIZE=\([-0-9][0-9]*\)$/\1/p' | tail -1)
+        if [ -n "$rsize" ] && [ "$rsize" = "$lsize" ]; then
+          echo "PUSHFILE_OK $rfile (${rsize} bytes, try ${try_i}/${max_tries})"
+          verified=1
+          break
+        fi
+        echo "WARN: pushfile verify failed for $rfile (try ${try_i}/${max_tries}: local=${lsize}, remote=${rsize:-?})" >&2
+        if [ -n "$rsize" ]; then
+          # Definite remote size mismatch/missing file -> force fresh re-upload.
+          upload_ok=0
+          exec_fail_streak=0
+        else
+          # Transient exec disconnect -> retry exec once before re-uploading a large file.
+          exec_fail_streak=$((exec_fail_streak + 1))
+          if [ "$exec_fail_streak" -ge 2 ]; then
+            upload_ok=0
+            exec_fail_streak=0
+          fi
+        fi
+      fi
+      if [ "$try_i" -lt "$max_tries" ]; then
+        sleep "$retry_sleep"
+      fi
+    done
+    if [ "$verified" -ne 1 ]; then
+      echo "ERROR: pushfile failed after ${max_tries} tries for $lfile -> $rfile (local=${lsize} bytes); stopping session $sess to prevent fresh restart from zero" >&2
+      stop_att=0
+      stop_max="${COLAB_PUSHFILE_STOP_TRIES:-10}"
+      stop_sleep="${COLAB_PUSHFILE_STOP_RETRY_SEC:-15}"
+      while [ "$stop_att" -lt "$stop_max" ]; do
+        stop_att=$((stop_att + 1))
+        c_to 60 stop -s "$sess" || true
+        sess_rc=0
+        sess_out=$(c_to 45 sessions 2>/dev/null) || sess_rc=$?
+        if [ "$sess_rc" -eq 0 ] && ! printf '%s\n' "$sess_out" | grep -qF "$sess"; then
+          echo "PUSHFILE_ABORT_STOPPED $sess (confirmed gone after ${stop_att} attempt(s))" >&2
+          break
+        fi
+        if [ "$stop_att" -lt "$stop_max" ]; then
+          sleep "$stop_sleep"
+        fi
+      done
+      exit 1
+    fi
     ;;
   stop)
     own "$2"

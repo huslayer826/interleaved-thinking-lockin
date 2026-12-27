@@ -380,11 +380,15 @@ case "$cmd" in
     exit 0
     ;;
   upload)
+    stat -f '%z' "$3" 2>/dev/null > "$STATE/up_size" || stat -c '%s' "$3" > "$STATE/up_size"
     exit 0
     ;;
   exec)
-    cat >> "$STATE/exec_stdin.log"
-    echo "---" >> "$STATE/exec_stdin.log"
+    body=$(cat)
+    printf '%s\n---\n' "$body" >> "$STATE/exec_stdin.log"
+    if printf '%s' "$body" | grep -q "PUSHFILE_SIZE"; then
+      echo "PUSHFILE_SIZE=$(cat "$STATE/up_size" 2>/dev/null || echo -1)"
+    fi
     exit 0
     ;;
   stop)
@@ -484,8 +488,18 @@ case "$cmd" in
   usage) echo "Current balance: 817.77 compute units"; echo "Active assignments: 0"; exit 0 ;;
   new) touch "$STATE/allocated"; echo "[colab] Session READY."; exit 0 ;;
   sessions) [ -f "$STATE/allocated" ] && echo "it-ow-l4-e4r1  RUNNING" || echo "No active sessions"; exit 0 ;;
-  upload|ls|download) exit 0 ;;
-  exec) cat >> "$STATE/exec_stdin.log"; echo "---" >> "$STATE/exec_stdin.log"; exit 0 ;;
+  upload)
+    # args: -s <sess> <lfile> <rfile>
+    stat -f '%z' "$3" 2>/dev/null > "$STATE/up_size" || stat -c '%s' "$3" > "$STATE/up_size"
+    exit 0 ;;
+  ls|download) exit 0 ;;
+  exec)
+    body=$(cat)
+    printf '%s\n---\n' "$body" >> "$STATE/exec_stdin.log"
+    if printf '%s' "$body" | grep -q "PUSHFILE_SIZE"; then
+      echo "PUSHFILE_SIZE=$(cat "$STATE/up_size" 2>/dev/null || echo -1)"
+    fi
+    exit 0 ;;
   stop) rm -f "$STATE/allocated"; exit 0 ;;
 esac
 """,
@@ -780,8 +794,18 @@ case "$cmd" in
   usage) echo "Current balance: 363.39 compute units"; echo "Active assignments: 0"; exit 0 ;;
   new) touch "$STATE/live"; echo "[colab] Session READY."; exit 0 ;;
   sessions) [ -f "$STATE/live" ] && echo "it-fr-a100-e2r1  RUNNING" || echo "No active sessions"; exit 0 ;;
-  upload|ls|download) exit 0 ;;
-  exec) cat >> "$STATE/exec_stdin.log"; echo "---" >> "$STATE/exec_stdin.log"; exit 0 ;;
+  upload)
+    # args: -s <sess> <lfile> <rfile>
+    stat -f '%z' "$3" 2>/dev/null > "$STATE/up_size" || stat -c '%s' "$3" > "$STATE/up_size"
+    exit 0 ;;
+  ls|download) exit 0 ;;
+  exec)
+    body=$(cat)
+    printf '%s\n---\n' "$body" >> "$STATE/exec_stdin.log"
+    if printf '%s' "$body" | grep -q "PUSHFILE_SIZE"; then
+      echo "PUSHFILE_SIZE=$(cat "$STATE/up_size" 2>/dev/null || echo -1)"
+    fi
+    exit 0 ;;
   stop) rm -f "$STATE/live"; exit 0 ;;
 esac
 """,
@@ -1317,7 +1341,15 @@ case "$cmd" in
     n=$(cat "$STATE/new_n" 2>/dev/null || echo 1)
     [ "$n" -ge 2 ] && printf 'e4_summary.json\\n' || echo ""
     exit 0 ;;
-  upload|exec) exit 0 ;;
+  upload)
+    stat -f '%z' "$3" 2>/dev/null > "$STATE/up_size" || stat -c '%s' "$3" > "$STATE/up_size"
+    exit 0 ;;
+  exec)
+    body=$(cat)
+    if printf '%s' "$body" | grep -q "PUSHFILE_SIZE"; then
+      echo "PUSHFILE_SIZE=$(cat "$STATE/up_size" 2>/dev/null || echo -1)"
+    fi
+    exit 0 ;;
   stop) rm -f "$STATE/live"; exit 0 ;;
 esac
 """,
@@ -1346,7 +1378,169 @@ esac
     assert (st_b / "new_n").read_text().strip() == "2"
     log_b = (tmp_path / "e4_b.log").read_text(encoding="utf-8")
     assert "UPLOADING resume file e4_records.jsonl (1 rows)" in log_b
+    assert "PUSHFILE_OK" in log_b
     assert "E4_COMPLETE" in log_b
+
+
+def test_colab_s2_pushfile_retries_size_verify_and_stops_on_exhaustion(tmp_path: Path) -> None:
+    """Verify pushfile retries upload+verify up to 5x, checks remote byte size, and stops session if all tries fail."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "pmset").write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    (bin_dir / "pmset").chmod(0o755)
+
+    # Case A: Upload fails on try 1, succeeds on try 2 with truncated size (re-uploads),
+    # try 3 exec drops connection (retries exec without re-uploading), try 4 matches exact byte size -> succeeds!
+    st_a = tmp_path / "st_a"
+    st_a.mkdir()
+    (st_a / "live").write_text("1", encoding="utf-8")
+    local_file = tmp_path / "cache.jsonl"
+    local_file.write_text('{"k":1,"v":"abcdef"}\n' * 10, encoding="utf-8")
+    expected_bytes = local_file.stat().st_size
+
+    fc = bin_dir / "colab"
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st_a}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  upload)
+    n=$(cat "$STATE/up_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/up_n"
+    if [ "$n" -eq 1 ]; then echo "transient upload drop" >&2; exit 1; fi
+    stat -f '%z' "$3" 2>/dev/null > "$STATE/up_size" || stat -c '%s' "$3" > "$STATE/up_size"
+    exit 0 ;;
+  exec)
+    body=$(cat)
+    if printf '%s' "$body" | grep -q "PUSHFILE_SIZE"; then
+      en=$(cat "$STATE/ex_n" 2>/dev/null || echo 0); en=$((en+1)); echo "$en" > "$STATE/ex_n"
+      if [ "$en" -eq 1 ]; then echo "PUSHFILE_SIZE=5"; exit 0; fi
+      if [ "$en" -eq 2 ]; then echo "Connection was lost" >&2; exit 1; fi
+      echo "PUSHFILE_SIZE=$(cat "$STATE/up_size")"
+    fi
+    exit 0 ;;
+  sessions) [ -f "$STATE/live" ] && echo "it-fr-l4-e2r94  RUNNING" || echo "No active sessions"; exit 0 ;;
+  stop) echo "STOP_CALLED" > "$STATE/stopped"; rm -f "$STATE/live"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    env_a = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_ACCOUNT="fr",
+        COLAB_FR_CRED="/tmp/fake_adc.json",
+        COLAB_LOCK_DIR=str(tmp_path / "cli_a.lock"),
+        COLAB_PUSHFILE_TRIES="5",
+        COLAB_PUSHFILE_RETRY_SEC="0",
+        COLAB_PUSHFILE_STOP_RETRY_SEC="0",
+    )
+    ra = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_s2.sh"), "pushfile", "it-fr-l4-e2r94", str(local_file), "/content/out/e2/cache.jsonl"],
+        cwd=ROOT,
+        env=env_a,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert ra.returncode == 0, ra.stderr
+    assert f"PUSHFILE_OK /content/out/e2/cache.jsonl ({expected_bytes} bytes, try 4/5)" in ra.stdout
+    # Upload ran 3 times (try 1 fail, try 2 truncated, try 3 good); try 4 reused try 3's upload without re-uploading!
+    assert (st_a / "up_n").read_text().strip() == "3"
+    assert not (st_a / "stopped").exists()
+
+    # Case B: All 5 pushfile tries fail inside colab_e2_driver.sh -> pushfile stops session,
+    # driver's `start` fails cleanly on the stopped session, driver exits 1 with STOP_ERROR (never starts fresh turn 0)!
+    st_b = tmp_path / "st_b"
+    st_b.mkdir()
+    out_b = tmp_path / "e2_out_b"
+    out_b.mkdir()
+    (out_b / "cache.jsonl").write_text('["k","t","stop",1]\n', encoding="utf-8")
+    sup_b = tmp_path / "sup_b"
+    sup_b.mkdir()
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st_b}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage)
+    echo "Current balance: 356.00 compute units"
+    [ -f "$STATE/live" ] && echo "Active assignments: 1" || echo "Active assignments: 0"
+    exit 0 ;;
+  new) touch "$STATE/live"; echo "[colab] Session READY."; exit 0 ;;
+  sessions) [ -f "$STATE/live" ] && echo "it-fr-l4-e2r94  RUNNING" || echo "No active sessions"; exit 0 ;;
+  upload)
+    rfile="$4"
+    if [[ "$rfile" == *cache.jsonl* ]]; then
+      n=$(cat "$STATE/cache_up_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/cache_up_n"
+      echo "upload broken" >&2
+      exit 1
+    fi
+    exit 0 ;;
+  exec)
+    body=$(cat)
+    # Fail any exec once session has been stopped by pushfile!
+    if [ ! -f "$STATE/live" ]; then
+      echo "session not found" >&2
+      exit 1
+    fi
+    if printf '%s' "$body" | grep -q "run_e2_crossover_v2.py"; then
+      echo "FRESH_RUN_STARTED" > "$STATE/bad_fresh_start"
+    fi
+    exit 0 ;;
+  download|ls) exit 1 ;;
+  stop) echo "STOP_CALLED" >> "$STATE/stops"; rm -f "$STATE/live"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    env_b = dict(
+        env_a,
+        COLAB_LOCK_DIR=str(tmp_path / "cli_b.lock"),
+        E2_GPU_ORDER="L4",
+        E2_MODEL="gpt-oss-20b",
+        E2_HORIZON="extended_7turn",
+        E2_LOCAL_OUT=str(out_b),
+        E2_HARD_VM_OFF_EPOCH=str(int(time.time()) + 20000),
+        E2_DRIVER_LOG=str(tmp_path / "e2_fail_push.log"),
+        E2_DRIVER_PIDFILE=str(tmp_path / "e2_fail_push.pid"),
+        E2_STATEFILE=str(tmp_path / "e2_fail_push.state"),
+        E2_MULTI_SESSION="1",
+        E2_MAX_SESSIONS="2",
+        E2_MAX_TOTAL_UNITS="36",
+        E2_WAIT_FOR_E4="0",
+        E2_STOP_RETRY_SEC="1",
+        SUPERVISOR_LOG_DIR=str(sup_b),
+        SUPERVISOR_POLL_SEC="2",
+    )
+    try:
+        rb = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "stage2" / "colab_e2_driver.sh"), str(int(time.time()) + 120), "60", "8.2", "1", "94"],
+            cwd=ROOT,
+            env=env_b,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        _stop_pidfile(sup_b / "supervisor_it-fr-l4-e2r94.pid")
+    assert rb.returncode != 0
+    assert (st_b / "cache_up_n").read_text().strip() == "5"
+    assert (st_b / "stops").exists()
+    assert not (st_b / "bad_fresh_start").exists()
+    log_b = (tmp_path / "e2_fail_push.log").read_text(encoding="utf-8")
+    assert "PUSHFILE_ABORT_STOPPED it-fr-l4-e2r94" in log_b
+    assert "ERROR: failed to launch detached E2 job" in log_b
+    hist_b = (out_b / "session_history.jsonl").read_text(encoding="utf-8")
+    assert '"outcome": "STOP_ERROR"' in hist_b
+
 
 
 
