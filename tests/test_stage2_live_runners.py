@@ -245,17 +245,17 @@ esac
     assert r_pull.returncode != 0
     assert (local_out / "cache.jsonl").read_text(encoding="utf-8") == "existing_good_line\n"
 
-    # 2. Run supervisor with max_sec=6, poll_sec=1:
+    # 2. Run supervisor with max_sec=16, poll_sec=1 (robust even on a busy Mac):
     #    - Survives 3 failed `sessions` calls (does NOT log SESSION_GONE!)
-    #    - Survives >=6 failed `exec` heartbeats (does NOT exit code 3!)
-    #    - Hits max_sec=6 and calls `colab stop -s it-ow-l4-fake` cleanly!
+    #    - Survives >=5 failed `exec` heartbeats (does NOT exit code 3!)
+    #    - Hits max_sec=16 and calls `colab stop -s it-ow-l4-fake` cleanly!
     r_sup = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "stage2" / "colab_supervisor.sh"), "it-ow-l4-fake", "e3", "/content/out/e3", str(local_out), "6", "8", "1"],
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_supervisor.sh"), "it-ow-l4-fake", "e3", "/content/out/e3", str(local_out), "16", "8", "1"],
         cwd=ROOT,
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=45,
     )
     assert r_sup.returncode == 0
     sup_log = (tmp_path / "sup.log").read_text(encoding="utf-8")
@@ -455,6 +455,8 @@ esac
     env["E4_DRIVER_LOG"] = str(tmp_path / "e4_drv.log")
     env["E4_DRIVER_PIDFILE"] = str(tmp_path / "e4_drv.pid")
     env["E4_STATEFILE"] = str(tmp_path / "e4_state.txt")
+    env["E4_WAIT_FOR_P2"] = "0"
+    env["E4_HARD_VM_OFF_EPOCH"] = str(int(time.time()) + 20000)
     env["SUPERVISOR_LOG"] = str(tmp_path / "e4_sup.log")
     env["SUPERVISOR_PIDFILE"] = str(tmp_path / "e4_sup.pid")
 
@@ -478,6 +480,63 @@ esac
     assert "max_sec=10500 max_units=8.2" in drv_log
     assert "run_e4_whitebox.py --model nemotron-nano-9b-v2" in exec_log
     assert "--copy-index 0 --strip-batch-size 4 --timing-gate-episodes 4 --max-budget-sec 9600" in exec_log
+
+    # Also test orphaned-VM adoption: if `new` exits 124 (timeout) YET created `it-ow-l4-e4r2` anyway,
+    # AND the first `sessions` call fails before the second succeeds, the driver MUST adopt it!
+    fake_colab2 = bin_dir / "colab"
+    fake_colab2.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{state_dir}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config|-c) shift 2 ;;
+    --logtostderr) shift 1 ;;
+    *) break ;;
+  esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage) echo "Current balance: 817.77 compute units"; echo "Active assignments: 0"; exit 0 ;;
+  new) touch "$STATE/allocated2"; exit 124 ;;
+  sessions)
+    if [ -f "$STATE/allocated2" ]; then
+      n=$(cat "$STATE/s2_n" 2>/dev/null || echo 0)
+      n=$((n + 1)); echo "$n" > "$STATE/s2_n"
+      if [ "$n" -eq 1 ]; then exit 1; fi
+      echo "it-ow-l4-e4r2  RUNNING"
+    else
+      echo "No active sessions"
+    fi
+    exit 0
+    ;;
+  upload|ls|download|exec|stop) exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake_colab2.chmod(0o755)
+    env["E4_DRIVER_LOG"] = str(tmp_path / "e4_drv2.log")
+    env["E4_STATEFILE"] = str(tmp_path / "e4_state2.txt")
+    env["SUPERVISOR_LOG"] = str(tmp_path / "e4_sup2.log")
+    env["SUPERVISOR_PIDFILE"] = str(tmp_path / "e4_sup2.pid")
+    r2 = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e4_driver.sh"), str(int(time.time()) + 300), "10500", "8.2", "5", "2"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=35,
+    )
+    assert r2.returncode == 0
+    if (tmp_path / "e4_sup2.pid").exists():
+        try:
+            os.kill(int((tmp_path / "e4_sup2.pid").read_text().strip()), 15)
+        except Exception:
+            pass
+    drv2_log = (tmp_path / "e4_drv2.log").read_text(encoding="utf-8")
+    assert "sessions check failed rc=1" in drv2_log
+    assert "ALLOCATED session=it-ow-l4-e4r2" in drv2_log
+    assert "SUPERVISOR_LAUNCHED" in drv2_log
 
 
 
