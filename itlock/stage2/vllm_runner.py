@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import time
 from typing import Any, Callable
 
 from itlock.models import assert_ampere_or_newer, validate_model_allowed
@@ -81,10 +82,17 @@ class Stage2VLLMEngine:
 class Stage2Cache:
     """Append-only resumable cache keyed by (max_tokens, temperature, top_p, seed, prompt)."""
 
-    def __init__(self, path: Path, generate_fn: GenerateFn, chunk: int = 512) -> None:
+    def __init__(
+        self,
+        path: Path,
+        generate_fn: GenerateFn,
+        chunk: int = 512,
+        log_prefix: str | None = None,
+    ) -> None:
         self.path = path
         self.generate_fn = generate_fn
         self.chunk = chunk
+        self.log_prefix = log_prefix
         self.reused = 0
         self.done: dict[str, tuple[str, str, int]] = {}
         if path.exists():
@@ -117,9 +125,20 @@ class Stage2Cache:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         for i in range(0, len(todo), self.chunk):
             part = todo[i : i + self.chunk]
+            t_c = time.time()
             outs = self.generate_fn([p for _, p in part], max_tokens, temperature, top_p, seed)
+            dt_c = max(1e-6, time.time() - t_c)
+            tok_c = sum(int(n_tok) for _, _, n_tok in outs)
             with self.path.open("a", encoding="utf-8") as fh:
                 for (k, _), (text, finish, n_tok) in zip(part, outs):
                     self.done[k] = (text, finish, int(n_tok))
                     fh.write(json.dumps([k, text, finish, int(n_tok)], ensure_ascii=False) + "\n")
+            if self.log_prefix:
+                done_so_far = min(len(todo), i + len(part))
+                print(
+                    f"{self.log_prefix} chunk {done_so_far}/{len(todo)}: "
+                    f"{len(part)} gens in {dt_c:.1f}s ({len(part) / dt_c:.2f} calls/s, {tok_c / dt_c:.1f} tok/s, "
+                    f"tok={tok_c}, total_cached={len(self.done)})",
+                    flush=True,
+                )
         return [self.done[k] for k in keys]

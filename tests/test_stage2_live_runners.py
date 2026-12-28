@@ -1382,6 +1382,307 @@ esac
     assert "E4_COMPLETE" in log_b
 
 
+def test_colab_e3_nemotron_driver_and_chunk_logging(tmp_path: Path) -> None:
+    """Verify run_e3_live.py chunk logging/cache-only resume and colab_e3_nemotron_driver.sh multi-session/Paper-2 guards."""
+    nemo_eps = ROOT / "results" / "crossover" / "test_nemotron-nano-9b-v2" / "episodes.jsonl.gz"
+    assert nemo_eps.exists()
+
+    # 1. Verify --cache-chunk logging (calls/s + tok/s) and cache-only resume preserving full e3_summary.json metrics.
+    out_live1 = tmp_path / "e3_live1"
+    r_live1 = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "stage2" / "run_e3_live.py"),
+            "--model",
+            "nemotron-nano-9b-v2",
+            "--split",
+            "test",
+            "--limit",
+            "1",
+            "--studies",
+            "e3_1_swap",
+            "e3_4_cueswap",
+            "--stage1-episodes",
+            str(nemo_eps),
+            "--cache-chunk",
+            "4",
+            "--max-steps",
+            "2",
+            "--offline-mock",
+            "--out",
+            str(out_live1),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[E3] chunk " in r_live1.stdout
+    assert "calls/s" in r_live1.stdout and "tok/s" in r_live1.stdout
+
+    # Copy ONLY cache.jsonl into a fresh output dir (never .jsonl.gz!) and verify instant replay with full metrics.
+    out_live2 = tmp_path / "e3_live2"
+    out_live2.mkdir()
+    (out_live2 / "cache.jsonl").write_bytes((out_live1 / "cache.jsonl").read_bytes())
+    r_live2 = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "stage2" / "run_e3_live.py"),
+            "--model",
+            "nemotron-nano-9b-v2",
+            "--split",
+            "test",
+            "--limit",
+            "1",
+            "--studies",
+            "e3_1_swap",
+            "e3_4_cueswap",
+            "--stage1-episodes",
+            str(nemo_eps),
+            "--cache-chunk",
+            "4",
+            "--max-steps",
+            "2",
+            "--offline-mock",
+            "--out",
+            str(out_live2),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[E3] chunk " not in r_live2.stdout
+    s2 = json.loads((out_live2 / "e3_summary.json").read_text(encoding="utf-8"))
+    assert s2["reused_generations"] > 0
+    assert "skipped_existing" not in s2["results"]["e3_1_swap"]
+    assert "skipped_existing" not in s2["results"]["e3_4_cueswap"]
+    assert "n_rows" in s2["results"]["e3_1_swap"]
+    assert "by_domain" in s2["results"]["e3_4_cueswap"]
+
+    # 2. Fake-colab tests for colab_e3_nemotron_driver.sh.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "pmset").write_text("#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n", encoding="utf-8")
+    (bin_dir / "pmset").chmod(0o755)
+    fc = bin_dir / "colab"
+
+    # Case A: Paper 2 running -> yields immediately before any GPU request.
+    st_p2 = tmp_path / "st_p2"
+    st_p2.mkdir()
+    p2_flag = tmp_path / "paper2_active.flag"
+    p2_flag.write_text("1", encoding="utf-8")
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st_p2}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+echo "CMD:$cmd $*" >> "$STATE/calls.log"
+case "$cmd" in
+  usage) echo "Current balance: 806.00 compute units"; echo "Active assignments: 0"; exit 0 ;;
+  *) exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    base_env = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        COLAB_ACCOUNT="ow",
+        E3N_WAIT_GATE="1",
+        E3N_WAIT_CHECK_SEC="0",
+        E3N_WAIT_POLL_SEC="1",
+        E3N_HARD_VM_OFF_EPOCH=str(int(time.time()) + 20000),
+        E3N_MULTI_SESSION="1",
+        E3N_MAX_SESSIONS="3",
+        E3N_MAX_TOTAL_UNITS="24.6",
+        E3N_STUDIES="e3_1_swap e3_4_cueswap",
+        E3N_SUP_POLL_SEC="1",
+        E3N_SUP_WAIT_POLL_SEC="1",
+        E3N_STOP_RETRY_SEC="1",
+        E3N_MIN_EFF_SEC="4",
+        E3N_PAPER2_PATTERN="__never_match_test_p2__",
+    )
+    rp2 = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e3_nemotron_driver.sh"), str(int(time.time()) + 120), "4", "8.2", "1", "1"],
+        cwd=ROOT,
+        env=dict(
+            base_env,
+            COLAB_LOCK_DIR=str(tmp_path / "cli_p2.lock"),
+            E3N_LOCAL_OUT=str(tmp_path / "out_p2"),
+            E3N_DRIVER_LOG=str(tmp_path / "e3n_p2.log"),
+            E3N_DRIVER_PIDFILE=str(tmp_path / "e3n_p2.pid"),
+            E3N_STATEFILE=str(tmp_path / "e3n_p2.state"),
+            E3N_PAPER2_FLAG_FILE=str(p2_flag),
+        ),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert rp2.returncode == 0
+    assert "STOPPED_PAPER2_DETECTED" in (tmp_path / "e3n_p2.log").read_text(encoding="utf-8")
+    assert "CMD:new" not in (st_p2 / "calls.log").read_text(encoding="utf-8")
+
+    # Case B: Non-zero EXIT 2 stops immediately without retrying another session.
+    st_err = tmp_path / "st_err"
+    st_err.mkdir()
+    sup_err = tmp_path / "sup_err"
+    sup_err.mkdir()
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st_err}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage)
+    echo "Current balance: 806.00 compute units"
+    [ -f "$STATE/live" ] && echo "Active assignments: 1" || echo "Active assignments: 0"
+    exit 0 ;;
+  new)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/new_n"
+    echo "it-ow-l4-e3nr$n" > "$STATE/live"
+    echo "[colab] Session READY."; exit 0 ;;
+  sessions) [ -f "$STATE/live" ] && echo "$(cat "$STATE/live")  RUNNING" || echo "No active sessions"; exit 0 ;;
+  download)
+    rfile="$3"; lfile="$4"
+    case "$rfile" in
+      *.log) printf 'SETUP_OK\\nTraceback\\nEXIT 2\\n' > "$lfile" ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+  ls) echo ""; exit 0 ;;
+  upload|exec) exit 0 ;;
+  stop) rm -f "$STATE/live"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    rerr = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e3_nemotron_driver.sh"), str(int(time.time()) + 120), "60", "8.2", "1", "1"],
+        cwd=ROOT,
+        env=dict(
+            base_env,
+            COLAB_LOCK_DIR=str(tmp_path / "cli_err.lock"),
+            E3N_LOCAL_OUT=str(tmp_path / "out_err"),
+            E3N_DRIVER_LOG=str(tmp_path / "e3n_err.log"),
+            E3N_DRIVER_PIDFILE=str(tmp_path / "e3n_err.pid"),
+            E3N_STATEFILE=str(tmp_path / "e3n_err.state"),
+            SUPERVISOR_LOG_DIR=str(sup_err),
+        ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert rerr.returncode != 0
+    assert (st_err / "new_n").read_text().strip() == "1"
+    assert "STOPPED_ON_SESSION_ERROR" in (tmp_path / "e3n_err.log").read_text(encoding="utf-8")
+
+    # Case C: Multi-session cap-resume uploads ONLY cache.jsonl (never .jsonl.gz!),
+    # passes --gpu-mem 0.95, --cache-chunk 64, NO --effort, and completes on Session 2!
+    st_ok = tmp_path / "st_ok"
+    st_ok.mkdir()
+    out_ok = tmp_path / "out_ok"
+    out_ok.mkdir()
+    (out_ok / "cache.jsonl").write_text('["k","t","stop",1]\n', encoding="utf-8")
+    (out_ok / "e3_1_swap.jsonl.gz").write_bytes(b"fake_gz_should_not_be_uploaded")
+    sup_ok = tmp_path / "sup_ok"
+    sup_ok.mkdir()
+    fc.write_text(
+        f"""#!/usr/bin/env bash
+STATE="{st_ok}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in --auth|--config|-c) shift 2 ;; --logtostderr) shift 1 ;; *) break ;; esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  usage)
+    echo "Current balance: 806.00 compute units"
+    [ -f "$STATE/live" ] && echo "Active assignments: 1" || echo "Active assignments: 0"
+    exit 0 ;;
+  new)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/new_n"
+    echo "it-ow-l4-e3nr$n" > "$STATE/live"
+    echo "[colab] Session READY."; exit 0 ;;
+  sessions) [ -f "$STATE/live" ] && echo "$(cat "$STATE/live")  RUNNING" || echo "No active sessions"; exit 0 ;;
+  upload)
+    echo "UPLOAD:$3->$4" >> "$STATE/uploads.log"
+    stat -f '%z' "$3" 2>/dev/null > "$STATE/up_size" || stat -c '%s' "$3" > "$STATE/up_size"
+    exit 0 ;;
+  exec)
+    body=$(cat)
+    printf '%s\\n---\\n' "$body" >> "$STATE/exec.log"
+    if printf '%s' "$body" | grep -q "PUSHFILE_SIZE"; then
+      echo "PUSHFILE_SIZE=$(cat "$STATE/up_size" 2>/dev/null || echo -1)"
+    fi
+    exit 0 ;;
+  download)
+    rfile="$3"; lfile="$4"
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 1)
+    case "$rfile" in
+      *.log) [ "$n" -eq 1 ] && printf 'SETUP_OK\\n[E3] running\\n' > "$lfile" || printf 'SETUP_OK\\nDONE E3\\nEXIT 0\\n' > "$lfile" ;;
+      *e3_summary.json)
+        if [ "$n" -eq 1 ]; then
+          printf '{{"results":{{"e3_1_swap":{{"n_rows":1}}}}}}\\n' > "$lfile"
+        else
+          printf '{{"results":{{"e3_1_swap":{{"n_rows":1}},"e3_4_cueswap":{{"n_rows":1}}}}}}\\n' > "$lfile"
+        fi ;;
+      *e3_4_cueswap.jsonl.gz)
+        if [ "$n" -ge 2 ]; then
+          python3 -c "import gzip, sys
+with gzip.open(sys.argv[1], 'wt') as fh:
+    fh.write('{{}}\\n')" "$lfile"
+        else
+          exit 1
+        fi ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+  ls)
+    n=$(cat "$STATE/new_n" 2>/dev/null || echo 1)
+    if [ "$n" -eq 1 ]; then printf 'e3_summary.json\\n'; else printf 'e3_summary.json\\ne3_4_cueswap.jsonl.gz\\n'; fi
+    exit 0 ;;
+  stop) rm -f "$STATE/live"; exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fc.chmod(0o755)
+    rok = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "stage2" / "colab_e3_nemotron_driver.sh"), str(int(time.time()) + 120), "4", "8.2", "1", "1"],
+        cwd=ROOT,
+        env=dict(
+            base_env,
+            COLAB_LOCK_DIR=str(tmp_path / "cli_ok.lock"),
+            E3N_LOCAL_OUT=str(out_ok),
+            E3N_DRIVER_LOG=str(tmp_path / "e3n_ok.log"),
+            E3N_DRIVER_PIDFILE=str(tmp_path / "e3n_ok.pid"),
+            E3N_STATEFILE=str(tmp_path / "e3n_ok.state"),
+            SUPERVISOR_LOG_DIR=str(sup_ok),
+        ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert rok.returncode == 0
+    assert (st_ok / "new_n").read_text().strip() == "2"
+    uploads = (st_ok / "uploads.log").read_text(encoding="utf-8")
+    exec_txt = (st_ok / "exec.log").read_text(encoding="utf-8")
+    log_ok = (tmp_path / "e3n_ok.log").read_text(encoding="utf-8")
+    assert "_up_cache.jsonl" in uploads
+    assert "e3_1_swap.jsonl.gz" not in uploads
+    assert "test_nemotron-nano-9b-v2/episodes.jsonl.gz" in uploads
+    assert "--gpu-mem 0.95" in exec_txt
+    assert "--cache-chunk 64" in exec_txt
+    assert "--effort" not in exec_txt
+    assert "E3_NEMOTRON_COMPLETE" in log_ok
+
+
 def test_colab_s2_pushfile_retries_size_verify_and_stops_on_exhaustion(tmp_path: Path) -> None:
     """Verify pushfile retries upload+verify up to 5x, checks remote byte size, and stops session if all tries fail."""
     bin_dir = tmp_path / "bin"

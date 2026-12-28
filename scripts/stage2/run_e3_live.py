@@ -576,6 +576,7 @@ def main() -> None:
     ap.add_argument("--max-steps", type=int, default=8)
     ap.add_argument("--max-model-len", type=int, default=16384)
     ap.add_argument("--gpu-mem", type=float, default=0.90)
+    ap.add_argument("--cache-chunk", type=int, default=128, help="Flush cache.jsonl and log calls/s + tok/s every N calls.")
     ap.add_argument("--effort", default=None)
     ap.add_argument("--sampling-per-domain", type=int, default=12)
     ap.add_argument("--overwrite", action="store_true", help="Re-run studies even if <out>/<study>.jsonl.gz already exists.")
@@ -605,11 +606,11 @@ def main() -> None:
 
     if a.offline_mock:
         tok = None
-        cache = Stage2Cache(a.out / "cache.jsonl", _mock_generate, chunk=128)
+        cache = Stage2Cache(a.out / "cache.jsonl", _mock_generate, chunk=a.cache_chunk, log_prefix="[E3]")
     else:
         engine = Stage2VLLMEngine(spec.key, max_model_len=a.max_model_len, gpu_mem=a.gpu_mem)
         tok = engine.tok
-        cache = Stage2Cache(a.out / "cache.jsonl", engine.generate, chunk=128)
+        cache = Stage2Cache(a.out / "cache.jsonl", engine.generate, chunk=a.cache_chunk, log_prefix="[E3]")
 
     base_records: list[dict[str, Any]] = []
     if a.stage1_episodes is not None and a.stage1_episodes.exists():
