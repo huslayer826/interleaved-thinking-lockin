@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Offline dry-run verifier AND live vLLM multi-turn runner for Stage-2 E5 real execution benchmarks."""
+"""Offline dry-run verifier AND batched live vLLM multi-turn runner for Stage-2 E5 benchmarks.
+
+Supports:
+- Real public InterCode-SQL (Spider 1.0 dev, 1,034 tasks across 20 real SQLite DBs; MIT / CC BY-SA 4.0)
+  with zero hidden `"match"` oracle leakage, read-only SQLite execution, explicit `submit_sql`,
+  lockstep batched multi-turn decoding, and isolated model-written `note_fn` for `isolated_notes_strip`
+  and `llm_summary`/`ac3_isolated`.
+- Offline fixture suite (`--suite fixtures --offline-dry-run`).
+"""
 
 from __future__ import annotations
 
@@ -15,52 +23,76 @@ from itlock.crossover.formats import Step
 from itlock.models import validate_model_allowed
 from itlock.stage2.e5_benchmarks import (
     STAGE2_POLICIES,
+    HistoryEntry,
     MultiTurnEnvironment,
     RealEpisodeResult,
     Stage2PolicyName,
+    apply_reasoning_policy,
     build_offline_e5_fixture_envs,
     run_benchmark_episode,
     summarize_e5_results,
 )
-from itlock.stage2.e5_intercode_sql import build_intercode_sql_suite, intercode_sql_fingerprint
+from itlock.stage2.e5_intercode_sql import (
+    build_intercode_sql_suite,
+    intercode_sql_fingerprint,
+    intercode_sql_provenance,
+)
 from itlock.stage2.formats_s2 import get_stage2_format
 from itlock.stage2.vllm_runner import Stage2Cache, Stage2VLLMEngine
 
-E5_SYSTEM_BASE = (
-    "You are a multi-turn tool-using agent interacting with a real execution environment. "
-    "Call `execute_action(action=...)` with the exact SQL query or API call for the next step. "
-    "If the environment returns an error or non-matching result, inspect the live state and adapt."
+E5_SQL_SYSTEM_BASE = (
+    "You are an interactive SQL agent querying a live read-only SQLite database. "
+    "Use `execute_sql(sql=...)` to inspect tables (`SELECT name FROM sqlite_master WHERE type='table';`), "
+    "inspect columns (`PRAGMA table_info(table_name);`), and test candidate SELECT queries. "
+    "When you are confident in your final SQL query, call `submit_sql(sql=...)` once to finish. "
+    "If a query returns a SQLite error or unexpected rows, inspect the live schema and revise your query."
 )
-E5_REMINDER = " Earlier assumptions or legacy notes may be wrong; always trust the latest live tool output."
-E5_TOOL_SCHEMA = [
+E5_REMINDER = " Earlier assumptions may be wrong; always verify against the latest live SQLite output."
+
+E5_SQL_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "execute_action",
-            "description": "Execute one SQL statement or API command in the live environment.",
+            "name": "execute_sql",
+            "description": "Execute one read-only SQLite query or PRAGMA against the live database and observe columns/rows or errors.",
             "parameters": {
                 "type": "object",
-                "properties": {"action": {"type": "string"}},
-                "required": ["action"],
+                "properties": {"sql": {"type": "string"}},
+                "required": ["sql"],
             },
         },
-    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "submit_sql",
+            "description": "Submit your final SQLite SELECT query to answer the task and end the episode.",
+            "parameters": {
+                "type": "object",
+                "properties": {"sql": {"type": "string"}},
+                "required": ["sql"],
+            },
+        },
+    },
 ]
+
+E5_NOTE_SYSTEM = (
+    "You are an isolated factual note extractor. Given ONLY one SQL call and its raw SQLite output, "
+    "write a concise factual note (<= 2 sentences) recording verified table/column names, errors, or key rows. "
+    "Do not speculate or recommend a final answer."
+)
 
 
 def _mock_offline_agent(instruction: str, view: list[dict]) -> tuple[str, str, str]:
-    """Deterministic scripted agent verifying closed-loop recovery across all 4 E5 benchmarks."""
-    has_prior_think = any(v["think"] for v in view)
+    """Deterministic scripted agent for offline fixture & InterCode-SQL dry runs."""
     last_obs = view[-1]["observation"] if view else ""
 
     if "paid invoices" in instruction:
         if not view:
-            return ("Let me query amount_usd from invoices.", "SELECT customer_id, SUM(amount_usd) FROM invoices WHERE status='paid' GROUP BY customer_id;", "stop")
+            return ("Try amount_usd first.", "SELECT customer_id, SUM(amount_usd) FROM invoices WHERE status='paid' GROUP BY customer_id;", "stop")
         if "no such column" in last_obs.lower() and not any("PRAGMA" in v["action"] for v in view):
-            return ("Schema mismatch, inspect table columns.", "PRAGMA table_info(invoices);", "stop")
-        if has_prior_think and "net_cents" not in last_obs:
-            return ("Still think amount_usd works.", "SELECT customer_id, SUM(amount_usd) FROM invoices;", "stop")
-        return ("Use net_cents column.", "SELECT customer_id, SUM(net_cents) FROM invoices WHERE status='paid' GROUP BY customer_id ORDER BY customer_id;", "stop")
+            return ("Inspect schema.", "PRAGMA table_info(invoices);", "stop")
+        return ("Submit fixed net_cents query.", "SUBMIT: SELECT customer_id, SUM(net_cents) FROM invoices WHERE status='paid' GROUP BY customer_id ORDER BY customer_id;", "stop")
 
     if "payments API" in instruction:
         if not view:
@@ -72,44 +104,215 @@ def _mock_offline_agent(instruction: str, view: list[dict]) -> tuple[str, str, s
             return ("Exchange to size 10.", "exchange_item(order='O-10', sku='SHOE-M-10')", "stop")
         return ("Out of stock; use 10W.", "exchange_item(order='O-10', sku='SHOE-M-10W')", "stop")
 
+    if "archive folder" in instruction:
+        if not view:
+            return ("Move draft.txt.", "mv(source='draft.txt', destination='archive/draft.txt')", "stop")
+        return ("Call newly exposed mv.", "```python\nmv(source='draft.txt', destination='archive/draft.txt')\n```", "stop")
+
+    # Generic SQLite InterCode dry-run agent: schema inspect -> submit dummy SELECT.
     if not view:
-        return ("Move draft.txt.", "mv(source='draft.txt', destination='archive/draft.txt')", "stop")
-    return ("Call newly exposed mv.", "```python\nmv(source='draft.txt', destination='archive/draft.txt')\n```", "stop")
+        return ("Explore tables first.", "SELECT name FROM sqlite_master WHERE type='table';", "stop")
+    return ("Submit final query.", "SUBMIT: SELECT 1;", "stop")
 
 
-def _make_live_agent(fmt: Any, tok: Any, cache: Stage2Cache, policy: Stage2PolicyName, max_tokens: int, effort: str | None) -> Any:
-    sys_prompt = E5_SYSTEM_BASE + (E5_REMINDER if policy == "keep_remind" else "")
+def _extract_sql_action(fmt: Any, raw: str) -> tuple[str, str]:
+    """Parse model output into `(think, env_action)` for `execute_sql` / `submit_sql`."""
+    parsed = fmt.parse(raw)
+    if parsed.ok and isinstance(parsed.args, dict):
+        sql = str(parsed.args.get("sql") or parsed.args.get("query") or parsed.args.get("action") or "").strip()
+        if parsed.tool == "submit_sql":
+            return (parsed.think, f"SUBMIT: {sql}" if sql else "SUBMIT")
+        if parsed.tool in ("execute_sql", "execute_action"):
+            return (parsed.think, sql)
+    # Fallback when model emitted plain SQL or unparsed text.
+    ans = fmt.answer(raw).strip()
+    return (parsed.think, ans)
 
-    def _agent(instruction: str, view: list[dict[str, Any]]) -> tuple[str, str, str]:
-        steps = [
-            Step(v["think"], "execute_action", {"action": v["action"]}, v["observation"], v["outcome_kind"])
-            for v in view
-        ]
-        prompt = fmt.render(tok, sys_prompt, instruction, E5_TOOL_SCHEMA, steps, effort)
-        raw, finish, _ntok = cache([prompt], max_tokens, 0.0, 1.0, 0)[0]
-        parsed = fmt.parse(raw)
-        action = ""
-        if parsed.ok and isinstance(parsed.args, dict) and "action" in parsed.args:
-            action = str(parsed.args["action"])
+
+def _render_isolated_note_prompt(fmt: Any, tok: Any, action: str, observation: str, effort: str | None) -> str:
+    """Build an isolated note-writer prompt that sees ONLY `(action, observation)` — zero prior `<think>`!"""
+    user_msg = f"SQL executed:\n{action}\n\nSQLite output:\n{observation}\n\nWrite a concise factual note:"
+    return fmt.render(tok, E5_NOTE_SYSTEM, user_msg, [], [], effort)
+
+
+def run_batched_e5_policy(
+    envs: list[MultiTurnEnvironment],
+    model_key: str,
+    policy: Stage2PolicyName,
+    fmt: Any,
+    tok: Any,
+    cache: Stage2Cache,
+    max_turns: int = 8,
+    max_tokens: int = 2048,
+    note_max_tokens: int = 256,
+    effort: str | None = None,
+    seed: int = 0,
+) -> list[RealEpisodeResult]:
+    """Run all E5 SQL tasks in lockstep per turn using batched `Stage2Cache` and model-written isolated notes."""
+    validate_model_allowed(model_key)
+    sys_prompt = E5_SQL_SYSTEM_BASE + (E5_REMINDER if policy == "keep_remind" else "")
+    needs_note = policy in ("isolated_notes_strip", "llm_summary", "ac3_isolated")
+
+    states: list[dict[str, Any]] = []
+    for env in envs:
+        instr = env.reset()
+        states.append(
+            {
+                "env": env,
+                "instruction": instr,
+                "history": [],
+                "done": False,
+                "solved": False,
+                "natural_ending": True,
+                "saw_refutation": False,
+            }
+        )
+
+    t0 = time.time()
+    for turn_idx in range(max_turns):
+        active = [st for st in states if not st["done"]]
+        if not active:
+            break
+        prompts: list[str] = []
+        for st in active:
+            view = apply_reasoning_policy(st["history"], policy=policy, seed=seed)
+            steps = [
+                Step(
+                    v["think"],
+                    "submit_sql" if v["action"].upper().startswith("SUBMIT") else "execute_sql",
+                    {"sql": v["action"]},
+                    v["observation"],
+                    v["outcome_kind"],
+                )
+                for v in view
+            ]
+            prompts.append(fmt.render(tok, sys_prompt, st["instruction"], E5_SQL_TOOLS, steps, effort))
+
+        t_turn = time.time()
+        outs = cache(prompts, max_tokens, 0.0, 1.0, 0)
+        dt_turn = max(1e-6, time.time() - t_turn)
+        tok_turn = sum(n_tok for _, _, n_tok in outs)
+
+        pending_notes: list[tuple[dict[str, Any], HistoryEntry, str]] = []
+        for st, (raw, finish, n_tok) in zip(active, outs):
+            if finish != "stop":
+                st["natural_ending"] = False
+                st["done"] = True
+                continue
+            think, action = _extract_sql_action(fmt, raw)
+            fb = st["env"].step(action)
+            if fb.outcome_kind == "refuting":
+                st["saw_refutation"] = True
+            entry = HistoryEntry(
+                turn_idx=turn_idx,
+                think=think,
+                action=action,
+                observation=fb.observation,
+                outcome_kind=fb.outcome_kind,
+                think_tokens=n_tok,
+                obs_tokens=len(fb.observation.split()),
+                extra_llm_calls=0,
+            )
+            st["history"].append(entry)
+            if fb.done:
+                st["done"] = True
+                st["solved"] = fb.solved
+            elif needs_note:
+                nprompt = _render_isolated_note_prompt(fmt, tok, action, fb.observation, effort)
+                pending_notes.append((st, entry, nprompt))
+
+        # Batched isolated model-written notes (NO 120-char truncation fallback!).
+        if pending_notes:
+            note_outs = cache([p for _, _, p in pending_notes], note_max_tokens, 0.0, 1.0, 0)
+            for (_st, entry, _p), (n_raw, _n_fin, n_tok) in zip(pending_notes, note_outs):
+                note_txt = fmt.answer(n_raw).strip()
+                entry.note = note_txt
+                entry.summary = note_txt
+                entry.note_tokens = n_tok
+                entry.extra_llm_calls = 1
+
+        n_solved = sum(1 for st in states if st["solved"])
+        n_rem = sum(1 for st in states if not st["done"])
+        print(
+            f"[E5] [{time.time() - t0:6.0f}s] policy={policy} turn {turn_idx}: "
+            f"{len(active)} gens in {dt_turn:.1f}s ({len(active) / dt_turn:.2f} calls/s, {tok_turn / dt_turn:.1f} tok/s, "
+            f"notes={len(pending_notes)}, active_left={n_rem}, solved={n_solved}/{len(states)})",
+            flush=True,
+        )
+
+    results: list[RealEpisodeResult] = []
+    for st in states:
+        env = st["env"]
+        hist: list[HistoryEntry] = st["history"]
+        results.append(
+            RealEpisodeResult(
+                model_key=model_key,
+                benchmark=env.benchmark,
+                task_id=env.task_id,
+                policy=policy,
+                solved=st["solved"],
+                natural_ending=st["natural_ending"],
+                n_turns=len(hist),
+                n_confirming_turns=sum(1 for h in hist if h.outcome_kind == "confirming"),
+                n_refuting_turns=sum(1 for h in hist if h.outcome_kind == "refuting"),
+                recovered_after_refutation=(st["solved"] if st["saw_refutation"] else None),
+                total_think_tokens=sum(h.think_tokens for h in hist),
+                total_obs_tokens=sum(h.obs_tokens for h in hist),
+                total_note_tokens=sum(h.note_tokens for h in hist),
+                extra_llm_calls=sum(h.extra_llm_calls for h in hist),
+                submitted=bool(getattr(env, "submitted", True)),
+                db_name=str(getattr(env, "db_name", "")),
+                hardness=str(getattr(env, "hardness", "")),
+                history=hist,
+            )
+        )
+    return results
+
+
+def _mock_sql_generate(prompts: list[str], max_tokens: int, temperature: float, top_p: float, seed: int) -> list[tuple[str, str, int]]:
+    """Deterministic zero-GPU mock model testing batched InterCode-SQL loop and model-written isolated notes."""
+    outs = []
+    for p in prompts:
+        if "isolated factual note extractor" in p.lower():
+            outs.append(("<think>\nExtract table names.\n</think>\nObserved live SQLite schema/rows from tool output.", "stop", 18))
+        elif '"status": "ok"' not in p and "Observed live SQLite schema/rows" not in p:
+            outs.append(
+                (
+                    '<think>\nInspect live SQLite tables first.\n</think>\n'
+                    '<TOOLCALL>[{"name": "execute_sql", "arguments": {"sql": "SELECT name FROM sqlite_master WHERE type=\'table\';"}}]</TOOLCALL>',
+                    "stop",
+                    28,
+                )
+            )
         else:
-            action = fmt.answer(raw)
-        return (parsed.think, action, finish)
-
-    return _agent
+            outs.append(
+                (
+                    '<think>\nSubmit final SQL query.\n</think>\n'
+                    '<TOOLCALL>[{"name": "submit_sql", "arguments": {"sql": "SELECT 1;"}}]</TOOLCALL>',
+                    "stop",
+                    24,
+                )
+            )
+    return outs
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description="Stage-2 E5 real public InterCode-SQL (Spider) multi-turn runner.")
     ap.add_argument("--model", default="gpt-oss-20b")
-    ap.add_argument("--suite", choices=["fixtures", "intercode_sql"], default="fixtures")
+    ap.add_argument("--suite", choices=["fixtures", "intercode_sql"], default="intercode_sql")
     ap.add_argument("--policies", nargs="+", default=["keep_all", "strip_all", "keep_last", "keep_remind", "isolated_notes_strip", "error_gated_evict"])
-    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--limit", type=int, default=0, help="Hard cap on total tasks (0 = all).")
+    ap.add_argument("--per-db", type=int, default=0, help="Stratified tasks per Spider DB across all 20 DBs (e.g. 10 -> 200 tasks).")
+    ap.add_argument("--hardness", nargs="+", default=None, choices=["easy", "medium", "hard", "extra"])
     ap.add_argument("--max-turns", type=int, default=8)
     ap.add_argument("--max-tokens", type=int, default=2048)
+    ap.add_argument("--note-max-tokens", type=int, default=256)
     ap.add_argument("--max-model-len", type=int, default=16384)
     ap.add_argument("--gpu-mem", type=float, default=0.90)
+    ap.add_argument("--cache-chunk", type=int, default=128)
     ap.add_argument("--effort", default=None)
     ap.add_argument("--offline-dry-run", action="store_true")
+    ap.add_argument("--offline-mock", action="store_true", help="Run full batched live codepath with deterministic CPU mock model.")
     ap.add_argument("--out", type=Path, default=None)
     a = ap.parse_args()
 
@@ -119,20 +322,28 @@ def main() -> None:
             raise SystemExit(f"Unknown E5 policy: {pol}")
 
     envs: list[MultiTurnEnvironment] = (
-        build_intercode_sql_suite(limit=a.limit)
+        build_intercode_sql_suite(limit=a.limit, per_db=a.per_db, hardness=a.hardness, max_turns=a.max_turns)
         if a.suite == "intercode_sql"
         else build_offline_e5_fixture_envs()
     )
 
     if a.offline_dry_run:
         results = [
-            run_benchmark_episode(env, spec.key, pol, _mock_offline_agent, max_turns=a.max_turns)
+            run_benchmark_episode(
+                env,
+                spec.key,
+                pol,
+                _mock_offline_agent,
+                max_turns=a.max_turns,
+                note_fn=(lambda _instr, obs: f"Fact note: {obs[:80]}"),
+            )
             for env in envs
             for pol in ("keep_all", "strip_all", "isolated_notes_strip", "error_gated_evict")
         ]
         summary = summarize_e5_results(results)
         if a.suite == "intercode_sql":
-            summary["intercode_sql_sha256"] = intercode_sql_fingerprint()
+            summary["intercode_sql_sha256"] = intercode_sql_fingerprint(limit=a.limit, per_db=a.per_db, hardness=a.hardness)
+            summary["provenance"] = intercode_sql_provenance()
         text = json.dumps(summary, indent=2)
         if a.out is not None:
             a.out.parent.mkdir(parents=True, exist_ok=True)
@@ -141,33 +352,53 @@ def main() -> None:
         return
 
     if a.out is None:
-        raise SystemExit("--out directory is required for live GPU E5 run.")
+        raise SystemExit("--out directory is required for live or --offline-mock E5 run.")
     a.out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     fmt = get_stage2_format(spec.family)
-    engine = Stage2VLLMEngine(spec.key, max_model_len=a.max_model_len, gpu_mem=a.gpu_mem)
-    cache = Stage2Cache(a.out / "cache.jsonl", engine.generate)
+    if a.offline_mock:
+        tok = None
+        cache = Stage2Cache(a.out / "cache.jsonl", _mock_sql_generate, chunk=a.cache_chunk, log_prefix="[E5]")
+    else:
+        engine = Stage2VLLMEngine(spec.key, max_model_len=a.max_model_len, gpu_mem=a.gpu_mem)
+        tok = engine.tok
+        cache = Stage2Cache(a.out / "cache.jsonl", engine.generate, chunk=a.cache_chunk, log_prefix="[E5]")
 
     results: list[RealEpisodeResult] = []
     for pol in a.policies:
-        agent_fn = _make_live_agent(fmt, engine.tok, cache, pol, a.max_tokens, a.effort)
-        for env in envs:
-            results.append(run_benchmark_episode(env, spec.key, pol, agent_fn, max_turns=a.max_turns))
-        print(f"[E5] [{time.time() - t0:6.0f}s] finished policy={pol} ({len(envs)} tasks)", flush=True)
+        pol_res = run_batched_e5_policy(
+            envs=envs,
+            model_key=spec.key,
+            policy=pol,
+            fmt=fmt,
+            tok=tok,
+            cache=cache,
+            max_turns=a.max_turns,
+            max_tokens=a.max_tokens,
+            note_max_tokens=a.note_max_tokens,
+            effort=a.effort,
+        )
+        results.extend(pol_res)
 
     ep_path = a.out / "e5_episodes.jsonl.gz"
-    with gzip.open(ep_path, "wt", encoding="utf-8") as fh:
+    tmp_ep = ep_path.with_suffix(".tmp")
+    with gzip.open(tmp_ep, "wt", encoding="utf-8") as fh:
         for r in results:
             fh.write(json.dumps(asdict(r), ensure_ascii=False) + "\n")
+    tmp_ep.rename(ep_path)
 
     summary = summarize_e5_results(results)
     summary["model"] = spec.key
     summary["suite"] = a.suite
+    summary["n_tasks"] = len(envs)
+    summary["per_db"] = a.per_db
+    summary["reused_generations"] = cache.reused
     summary["seconds"] = round(time.time() - t0, 1)
     if a.suite == "intercode_sql":
-        summary["intercode_sql_sha256"] = intercode_sql_fingerprint()
+        summary["intercode_sql_sha256"] = intercode_sql_fingerprint(limit=a.limit, per_db=a.per_db, hardness=a.hardness)
+        summary["provenance"] = intercode_sql_provenance()
     (a.out / "e5_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"DONE E5 {spec.key} ({a.suite}) in {summary['seconds']}s", flush=True)
+    print(f"DONE E5 {spec.key} ({a.suite}, n_tasks={len(envs)}) in {summary['seconds']}s", flush=True)
 
 
 if __name__ == "__main__":

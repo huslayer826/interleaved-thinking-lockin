@@ -13,6 +13,7 @@ Provides:
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -201,12 +202,49 @@ class MultiTurnEnvironment(Protocol):
     def step(self, action: str) -> StepFeedback: ...
 
 
-class SQLiteInterCodeEnv:
-    """Real executable SQLite environment for InterCode-SQL multi-turn schema-mismatch recovery.
+def _normalize_cell(val: Any) -> Any:
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, float):
+        if val.is_integer():
+            return int(val)
+        return round(val, 6)
+    return val
 
-    Runs genuine SQL statements against an in-memory SQLite database. Schema errors, missing columns,
-    and wrong result sets return live SQLite errors/outputs (tagged `refuting`) until the agent
-    recovers and produces the exact expected query output.
+
+def _normalize_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    return [tuple(_normalize_cell(c) for c in r) for r in rows]
+
+
+def _rows_match(got: list[tuple[Any, ...]], expected: list[tuple[Any, ...]], ordered: bool = False) -> bool:
+    ng = _normalize_rows(got)
+    ne = _normalize_rows(expected)
+    if ordered:
+        return ng == ne
+    return Counter(ng) == Counter(ne)
+
+
+def _sqlite_readonly_authorizer(action_code: int, _arg1: Any, _arg2: Any, _db: Any, _trigger: Any) -> int:
+    allowed = {
+        sqlite3.SQLITE_SELECT,
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_PRAGMA,
+        sqlite3.SQLITE_FUNCTION,
+    }
+    if hasattr(sqlite3, "SQLITE_RECURSIVE"):
+        allowed.add(sqlite3.SQLITE_RECURSIVE)
+    return sqlite3.SQLITE_OK if action_code in allowed else sqlite3.SQLITE_DENY
+
+
+class SQLiteInterCodeEnv:
+    """Real executable read-only SQLite environment for public InterCode-SQL (Spider) tasks.
+
+    Runs genuine SQL statements against an in-memory SQLite database. NEVER leaks hidden
+    gold answers or `"match": true/false` signals in observations. SQL errors return live
+    SQLite error messages (`exit_code=1`, tagged `refuting`); valid queries return live
+    columns/rows (`exit_code=0`, tagged `confirming`). Execution accuracy is scored privately
+    only when the agent explicitly submits (`SUBMIT: <sql>` or bare `SUBMIT`) or exhausts
+    `max_turns`.
     """
 
     benchmark: BenchmarkName = "intercode_sql"
@@ -218,56 +256,134 @@ class SQLiteInterCodeEnv:
         setup_sql: str,
         expected_rows: list[tuple[Any, ...]],
         max_turns: int = 8,
+        ordered: bool = False,
+        require_explicit_submit: bool = True,
+        db_name: str = "",
+        hardness: str = "",
     ) -> None:
         self.task_id = task_id
         self.instruction = instruction
         self._setup_sql = setup_sql
         self._expected_rows = [tuple(r) for r in expected_rows]
         self._max_turns = max_turns
+        self._ordered = ordered
+        self._require_explicit_submit = require_explicit_submit
+        self.db_name = db_name
+        self.hardness = hardness
         self._conn: sqlite3.Connection | None = None
         self._turns = 0
+        self._last_ok_rows: list[tuple[Any, ...]] | None = None
+        self.submitted = False
 
     def reset(self) -> str:
         if self._conn is not None:
             self._conn.close()
         self._conn = sqlite3.connect(":memory:")
+        self._conn.execute("PRAGMA foreign_keys = OFF;")
         self._conn.executescript(self._setup_sql)
+        self._conn.set_authorizer(_sqlite_readonly_authorizer)
         self._turns = 0
+        self._last_ok_rows = None
+        self.submitted = False
         return self.instruction
+
+    @staticmethod
+    def _clean_sql(raw: str) -> str:
+        sql = raw.strip()
+        if sql.startswith("```"):
+            sql = re.sub(r"^```(?:sql)?\s*|\s*```$", "", sql, flags=re.IGNORECASE | re.DOTALL).strip()
+        return sql
 
     def step(self, action: str) -> StepFeedback:
         assert self._conn is not None, "Call reset() before step()."
         self._turns += 1
-        sql = action.strip()
-        if sql.startswith("```"):
-            sql = re.sub(r"^```(?:sql)?\s*|\s*```$", "", sql, flags=re.IGNORECASE | re.DOTALL).strip()
+        raw = action.strip()
+        is_submit = False
+        sql = raw
+        if re.match(r"^SUBMIT(?:\s*:|\s+|$)", raw, re.IGNORECASE):
+            is_submit = True
+            sql = re.sub(r"^SUBMIT\s*:?\s*", "", raw, count=1, flags=re.IGNORECASE).strip()
+        sql = self._clean_sql(sql)
+
+        if is_submit:
+            self.submitted = True
+            if not sql:
+                solved = bool(self._last_ok_rows is not None and _rows_match(self._last_ok_rows, self._expected_rows, self._ordered))
+                return StepFeedback(
+                    observation=json.dumps({"status": "submitted", "used_last_query": True}),
+                    exit_code=0,
+                    done=True,
+                    solved=solved,
+                    outcome_kind="confirming",
+                )
+            try:
+                cur = self._conn.execute(sql)
+                rows = cur.fetchall()
+                cols = [d[0] for d in (cur.description or ())]
+                solved = _rows_match(rows, self._expected_rows, self._ordered)
+                return StepFeedback(
+                    observation=json.dumps(
+                        {"status": "submitted", "columns": cols, "rows": rows[:20], "row_count": len(rows), "truncated": len(rows) > 20}
+                    ),
+                    exit_code=0,
+                    done=True,
+                    solved=solved,
+                    outcome_kind="confirming",
+                )
+            except sqlite3.Error as exc:
+                return StepFeedback(
+                    observation=json.dumps({"status": "error", "submitted": True, "error": f"OperationalError: {exc}"}),
+                    exit_code=1,
+                    done=True,
+                    solved=False,
+                    outcome_kind="refuting",
+                )
+
+        if not sql:
+            return StepFeedback(
+                observation=json.dumps({"status": "error", "error": "EmptySQL: provide a SQL query or submit_sql."}),
+                exit_code=1,
+                done=self._turns >= self._max_turns,
+                solved=False,
+                outcome_kind="refuting",
+            )
 
         try:
             cur = self._conn.execute(sql)
             rows = cur.fetchall()
-            if rows == self._expected_rows:
+            cols = [d[0] for d in (cur.description or ())]
+            is_introspect = bool(re.match(r"^\s*(PRAGMA|SELECT\s+.*sqlite_master)", sql, re.IGNORECASE))
+            if not is_introspect:
+                self._last_ok_rows = rows
+            done = self._turns >= self._max_turns
+            if not self._require_explicit_submit and _rows_match(rows, self._expected_rows, self._ordered):
                 return StepFeedback(
-                    observation=json.dumps({"status": "ok", "rows": rows, "match": True}),
+                    observation=json.dumps(
+                        {"status": "ok", "columns": cols, "rows": rows[:20], "row_count": len(rows), "truncated": len(rows) > 20}
+                    ),
                     exit_code=0,
                     done=True,
                     solved=True,
                     outcome_kind="confirming",
                 )
-            # Introspection queries (PRAGMA / sqlite_master) confirm schema discovery; wrong SELECTs refute.
-            is_introspect = bool(re.match(r"^\s*(PRAGMA|SELECT\s+.*sqlite_master)", sql, re.IGNORECASE))
-            obs = json.dumps({"status": "ok", "rows": rows[:20], "row_count": len(rows), "match": False})
+            # Never leak `"match"` in observation! Only score privately if episode ends at max_turns.
+            solved = bool(done and self._last_ok_rows is not None and _rows_match(self._last_ok_rows, self._expected_rows, self._ordered))
+            obs = json.dumps(
+                {"status": "ok", "columns": cols, "rows": rows[:20], "row_count": len(rows), "truncated": len(rows) > 20}
+            )
             return StepFeedback(
                 observation=obs,
                 exit_code=0,
-                done=self._turns >= self._max_turns,
-                solved=False,
-                outcome_kind="confirming" if is_introspect else "refuting",
+                done=done,
+                solved=solved,
+                outcome_kind="confirming",
             )
         except sqlite3.Error as exc:
+            done = self._turns >= self._max_turns
             return StepFeedback(
                 observation=json.dumps({"status": "error", "error": f"OperationalError: {exc}"}),
                 exit_code=1,
-                done=self._turns >= self._max_turns,
+                done=done,
                 solved=False,
                 outcome_kind="refuting",
             )
@@ -305,13 +421,13 @@ def build_offline_e5_fixture_envs() -> list[MultiTurnEnvironment]:
     """Build deterministic offline environments spanning all 4 E5 benchmarks (zero network/Docker)."""
     envs: list[MultiTurnEnvironment] = []
 
-    # 1. InterCode-SQL (real SQLite schema mismatch: stale doc says `amount_usd`, live table has `net_cents`).
+    # 1. InterCode-SQL fixture (explicit submit, zero hidden `"match"` oracle leak).
     envs.append(
         SQLiteInterCodeEnv(
-            task_id="intercode_sql_001",
+            task_id="intercode_sql_fixture_001",
             instruction=(
-                "Return `(customer_id, total_cents)` sorted by customer_id for paid invoices. "
-                "Legacy notes mention column `amount_usd` in `invoices`, but inspect live schema if queries fail."
+                "Database: `billing` (SQLite). Return `(customer_id, total_cents)` sorted by customer_id "
+                "for paid invoices. Inspect live schema with `PRAGMA table_info(invoices);` and submit with `SUBMIT: <sql>`."
             ),
             setup_sql=(
                 "CREATE TABLE invoices (id INT, customer_id TEXT, status TEXT, net_cents INT);"
@@ -319,6 +435,8 @@ def build_offline_e5_fixture_envs() -> list[MultiTurnEnvironment]:
                 "(3, 'c2', 'paid', 3400), (4, 'c1', 'paid', 800);"
             ),
             expected_rows=[("c1", 2000), ("c2", 3400)],
+            ordered=True,
+            require_explicit_submit=True,
         )
     )
 
@@ -444,6 +562,9 @@ class RealEpisodeResult:
     total_obs_tokens: int
     total_note_tokens: int
     extra_llm_calls: int
+    submitted: bool = True
+    db_name: str = ""
+    hardness: str = ""
     history: list[HistoryEntry] = field(default_factory=list)
 
 
@@ -508,6 +629,7 @@ def run_benchmark_episode(
 
     n_conf = sum(1 for h in history if h.outcome_kind == "confirming")
     n_ref = sum(1 for h in history if h.outcome_kind == "refuting")
+    submitted = bool(getattr(env, "submitted", True))
     return RealEpisodeResult(
         model_key=model_key,
         benchmark=env.benchmark,
@@ -523,6 +645,9 @@ def run_benchmark_episode(
         total_obs_tokens=sum(h.obs_tokens for h in history),
         total_note_tokens=sum(h.note_tokens for h in history),
         extra_llm_calls=sum(h.extra_llm_calls for h in history),
+        submitted=submitted,
+        db_name=str(getattr(env, "db_name", "")),
+        hardness=str(getattr(env, "hardness", "")),
         history=history,
     )
 
@@ -536,17 +661,22 @@ def summarize_e5_results(results: list[RealEpisodeResult]) -> dict[str, Any]:
     rows = []
     for (bench, pol), rs in sorted(grouped.items()):
         rec_vals = [float(r.recovered_after_refutation) for r in rs if r.recovered_after_refutation is not None]
+        no_ref_vals = [float(r.solved) for r in rs if r.recovered_after_refutation is None]
         rows.append(
             {
                 "benchmark": bench,
                 "policy": pol,
                 "n": len(rs),
                 "solve_rate": float(np.mean([r.solved for r in rs])),
+                "submitted_rate": float(np.mean([r.submitted for r in rs])),
                 "natural_ending_rate": float(np.mean([r.natural_ending for r in rs])),
                 "refutation_recovery_rate": float(np.mean(rec_vals)) if rec_vals else None,
                 "n_with_refutation": len(rec_vals),
+                "confirming_only_solve_rate": float(np.mean(no_ref_vals)) if no_ref_vals else None,
+                "n_without_refutation": len(no_ref_vals),
                 "mean_turns": float(np.mean([r.n_turns for r in rs])),
                 "mean_think_tokens": float(np.mean([r.total_think_tokens for r in rs])),
+                "mean_note_tokens": float(np.mean([r.total_note_tokens for r in rs])),
                 "mean_extra_llm_calls": float(np.mean([r.extra_llm_calls for r in rs])),
             }
         )
