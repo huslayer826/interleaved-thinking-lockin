@@ -111,7 +111,9 @@ case "${1:-}" in
   push)
     sess="$2"; shift 2; own "$sess"
     local_push_tgz="/tmp/itlock_s2_push_${sess}_$$.tgz"
-    git archive --format=tar.gz -o "$local_push_tgz" HEAD -- itlock scripts tests pyproject.toml
+    archive_paths=(itlock scripts tests pyproject.toml)
+    [ -d data/intercode_sql ] && archive_paths+=(data/intercode_sql)
+    git archive --format=tar.gz -o "$local_push_tgz" HEAD -- "${archive_paths[@]}"
     c_to 180 upload -s "$sess" "$local_push_tgz" /content/itlock.tgz
     rm -f "$local_push_tgz"
     moves=""

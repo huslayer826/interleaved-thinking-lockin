@@ -224,12 +224,13 @@ def run_batched_e5_policy(
         # Batched isolated model-written notes (NO 120-char truncation fallback!).
         if pending_notes:
             note_outs = cache([p for _, _, p in pending_notes], note_max_tokens, 0.0, 1.0, 0)
-            for (_st, entry, _p), (n_raw, _n_fin, n_tok) in zip(pending_notes, note_outs):
-                note_txt = fmt.answer(n_raw).strip()
+            for (_st, entry, _p), (n_raw, n_fin, n_tok) in zip(pending_notes, note_outs):
+                note_txt = fmt.answer(n_raw).strip() if n_fin == "stop" else ""
                 entry.note = note_txt
                 entry.summary = note_txt
                 entry.note_tokens = n_tok
                 entry.extra_llm_calls = 1
+                entry.note_empty = len(note_txt) == 0
 
         n_solved = sum(1 for st in states if st["solved"])
         n_rem = sum(1 for st in states if not st["done"])
@@ -263,6 +264,8 @@ def run_batched_e5_policy(
                 submitted=bool(getattr(env, "submitted", True)),
                 db_name=str(getattr(env, "db_name", "")),
                 hardness=str(getattr(env, "hardness", "")),
+                gold_cluster_id=str(getattr(env, "gold_cluster_id", env.task_id)),
+                n_empty_notes=sum(1 for h in hist if h.note_empty),
                 history=hist,
             )
         )
@@ -300,17 +303,19 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Stage-2 E5 real public InterCode-SQL (Spider) multi-turn runner.")
     ap.add_argument("--model", default="gpt-oss-20b")
     ap.add_argument("--suite", choices=["fixtures", "intercode_sql"], default="intercode_sql")
-    ap.add_argument("--policies", nargs="+", default=["keep_all", "strip_all", "keep_last", "keep_remind", "isolated_notes_strip", "error_gated_evict"])
+    ap.add_argument("--policies", nargs="+", default=["keep_all", "strip_all", "keep_remind", "isolated_notes_strip", "error_gated_evict"])
     ap.add_argument("--limit", type=int, default=0, help="Hard cap on total tasks (0 = all).")
-    ap.add_argument("--per-db", type=int, default=0, help="Stratified tasks per Spider DB across all 20 DBs (e.g. 10 -> 200 tasks).")
+    ap.add_argument("--per-db", type=int, default=0, help="Stratified tasks per Spider DB across all 20 DBs (e.g. 1 -> 20 smoke tasks).")
     ap.add_argument("--hardness", nargs="+", default=None, choices=["easy", "medium", "hard", "extra"])
     ap.add_argument("--max-turns", type=int, default=8)
     ap.add_argument("--max-tokens", type=int, default=2048)
-    ap.add_argument("--note-max-tokens", type=int, default=256)
+    ap.add_argument("--note-max-tokens", type=int, default=4096)
     ap.add_argument("--max-model-len", type=int, default=16384)
     ap.add_argument("--gpu-mem", type=float, default=0.90)
     ap.add_argument("--cache-chunk", type=int, default=128)
     ap.add_argument("--effort", default=None)
+    ap.add_argument("--min-submitted-pp", type=float, default=0.0, help="Fail with exit 2 if any policy's submitted rate is below this threshold (for smoke gates).")
+    ap.add_argument("--min-refuting-turns", type=int, default=0, help="Fail with exit 2 if total refuting turns across smoke run is below this count.")
     ap.add_argument("--offline-dry-run", action="store_true")
     ap.add_argument("--offline-mock", action="store_true", help="Run full batched live codepath with deterministic CPU mock model.")
     ap.add_argument("--out", type=Path, default=None)
@@ -379,6 +384,20 @@ def main() -> None:
             effort=a.effort,
         )
         results.extend(pol_res)
+        # Incremental summary after each policy finishes.
+        inc_summary = summarize_e5_results(results)
+        inc_summary["model"] = spec.key
+        inc_summary["suite"] = a.suite
+        inc_summary["n_tasks"] = len(envs)
+        inc_summary["per_db"] = a.per_db
+        inc_summary["policies_requested"] = list(a.policies)
+        inc_summary["policies_completed"] = sorted({r.policy for r in results})
+        inc_summary["reused_generations"] = cache.reused
+        inc_summary["seconds"] = round(time.time() - t0, 1)
+        if a.suite == "intercode_sql":
+            inc_summary["intercode_sql_sha256"] = intercode_sql_fingerprint(limit=a.limit, per_db=a.per_db, hardness=a.hardness)
+            inc_summary["provenance"] = intercode_sql_provenance()
+        (a.out / "e5_summary.json").write_text(json.dumps(inc_summary, indent=2) + "\n", encoding="utf-8")
 
     ep_path = a.out / "e5_episodes.jsonl.gz"
     tmp_ep = ep_path.with_suffix(".tmp")
@@ -392,13 +411,41 @@ def main() -> None:
     summary["suite"] = a.suite
     summary["n_tasks"] = len(envs)
     summary["per_db"] = a.per_db
+    summary["policies_requested"] = list(a.policies)
+    summary["policies_completed"] = sorted({r.policy for r in results})
     summary["reused_generations"] = cache.reused
     summary["seconds"] = round(time.time() - t0, 1)
     if a.suite == "intercode_sql":
         summary["intercode_sql_sha256"] = intercode_sql_fingerprint(limit=a.limit, per_db=a.per_db, hardness=a.hardness)
         summary["provenance"] = intercode_sql_provenance()
     (a.out / "e5_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"DONE E5 {spec.key} ({a.suite}, n_tasks={len(envs)}) in {summary['seconds']}s", flush=True)
+
+    # Smoke gate checks (when requested): verify submission health and non-zero refuting-turn signal.
+    total_ref = sum(int(c.get("total_refuting_turns", 0)) for c in summary["cells"])
+    total_eps_with_ref = sum(int(c.get("n_with_refutation", 0)) for c in summary["cells"])
+    for c in summary["cells"]:
+        print(
+            f"[E5] SUMMARY policy={c['policy']} n={c['n']} solve={c['solve_rate']*100:.1f}% "
+            f"sub={c['submitted_rate']*100:.1f}% nat={c['natural_ending_rate']*100:.1f}% "
+            f"ref_eps={c['n_with_refutation']} ref_turns={c['total_refuting_turns']} "
+            f"empty_notes={c['n_empty_notes']} ({c['empty_note_rate']*100:.1f}%)",
+            flush=True,
+        )
+    if a.min_submitted_pp > 0.0:
+        for c in summary["cells"]:
+            if c["submitted_rate"] * 100.0 < a.min_submitted_pp:
+                print(
+                    f"[E5] FAIL_SMOKE_GATE policy={c['policy']} submitted={c['submitted_rate']*100:.1f}% < {a.min_submitted_pp:.1f}%",
+                    flush=True,
+                )
+                raise SystemExit(2)
+    if a.min_refuting_turns > 0 and total_ref < a.min_refuting_turns:
+        print(
+            f"[E5] FAIL_SMOKE_GATE total_refuting_turns={total_ref} (eps_with_ref={total_eps_with_ref}) < {a.min_refuting_turns}",
+            flush=True,
+        )
+        raise SystemExit(2)
+    print(f"DONE E5 {spec.key} ({a.suite}, n_tasks={len(envs)}, ref_turns={total_ref}) in {summary['seconds']}s", flush=True)
 
 
 if __name__ == "__main__":
