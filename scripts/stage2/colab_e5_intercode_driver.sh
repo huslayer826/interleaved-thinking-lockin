@@ -55,7 +55,7 @@ SMOKE_MIN_REFUTING_TURNS="${E5_SMOKE_MIN_REFUTING_TURNS:-1}"
 SUP_POLL_SEC="${E5_SUP_POLL_SEC:-180}"
 SUP_WAIT_POLL_SEC="${E5_SUP_WAIT_POLL_SEC:-30}"
 STOP_RETRY_SLEEP_SEC="${E5_STOP_RETRY_SEC:-30}"
-PAPER1_PATTERN="${E5_PAPER1_PATTERN:-run_confidence\\.py|run_e1\\.py}"
+PAPER1_PATTERN="${E5_PAPER1_PATTERN:-[Pp]ython[0-9.]*( -[A-Za-z]+)* ([^ ]*/)?run_(confidence|e1)\\.py}"
 
 RUN_TAG="e5_${MODEL}_intercode_sql"
 SMOKE_TAG="${RUN_TAG}_smoke"
@@ -308,11 +308,11 @@ bootstrap_and_run_session() {
     effort_arg="--effort ${EFFORT}"
   fi
 
-  # 4. Isolated smoke check (1 task per populated DB = 20 tasks x 2 policies, own folder/tag) on fresh run.
-  #    Verifies submission health and logs refuting turns into main log before running all 943 tasks.
+  # 4. Isolated smoke check (--per-db 4 = 80 stratified tasks across all 20 DBs & all 4 hardness levels
+  #    x 2 policies, own folder/tag) on fresh run. Logs refuting turns & aborts if broken/no refutations.
   smoke_prefix=""
   if [ "$RUN_SMOKE" = "1" ] && [ "$is_resume" -eq 0 ]; then
-    smoke_prefix="(mkdir -p ${REMOTE_SMOKE_OUT} && /content/venv/bin/python scripts/stage2/run_e5_benchmarks.py --model ${MODEL} --suite intercode_sql --per-db 1 --policies keep_all strip_all ${effort_arg} --max-turns ${MAX_TURNS} --max-tokens ${MAX_TOKENS} --note-max-tokens ${NOTE_MAX_TOKENS} --max-model-len ${MAX_MODEL_LEN} --gpu-mem ${GPU_MEM} --cache-chunk ${CACHE_CHUNK} --min-submitted-pp ${SMOKE_MIN_SUBMITTED_PP} --min-refuting-turns ${SMOKE_MIN_REFUTING_TURNS} --out ${REMOTE_SMOKE_OUT} > ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log 2>&1 && { echo '=== E5 SMOKE PASSED ==='; grep -aE '\[E5\] SUMMARY|DONE E5' ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log || true; } || { rc=\$?; echo \"=== E5 SMOKE FAILED (rc=\$rc) tail -n 40 ===\"; tail -n 40 ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log 2>&1 || true; exit \$rc; }) && "
+    smoke_prefix="(mkdir -p ${REMOTE_SMOKE_OUT} && /content/venv/bin/python scripts/stage2/run_e5_benchmarks.py --model ${MODEL} --suite intercode_sql --per-db 4 --policies keep_all strip_all ${effort_arg} --max-turns ${MAX_TURNS} --max-tokens ${MAX_TOKENS} --note-max-tokens ${NOTE_MAX_TOKENS} --max-model-len ${MAX_MODEL_LEN} --gpu-mem ${GPU_MEM} --cache-chunk ${CACHE_CHUNK} --min-submitted-pp ${SMOKE_MIN_SUBMITTED_PP} --min-refuting-turns ${SMOKE_MIN_REFUTING_TURNS} --out ${REMOTE_SMOKE_OUT} > ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log 2>&1 && { echo '=== E5 SMOKE PASSED ==='; grep -aE '\[E5\] SUMMARY|DONE E5' ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log || true; } || { rc=\$?; echo \"=== E5 SMOKE FAILED (rc=\$rc) tail -n 40 ===\"; tail -n 40 ${REMOTE_SMOKE_OUT}/${SMOKE_TAG}.log 2>&1 || true; exit \$rc; }) && "
   fi
 
   remote_cmd="bash scripts/colab_setup.sh && ${smoke_prefix}/content/venv/bin/python scripts/stage2/run_e5_benchmarks.py --model ${MODEL} --suite intercode_sql --policies ${POLICIES} ${effort_arg} --max-turns ${MAX_TURNS} --max-tokens ${MAX_TOKENS} --note-max-tokens ${NOTE_MAX_TOKENS} --max-model-len ${MAX_MODEL_LEN} --gpu-mem ${GPU_MEM} --cache-chunk ${CACHE_CHUNK} --out ${REMOTE_OUT}"

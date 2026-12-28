@@ -216,17 +216,30 @@ def _sanitize_str(text: str) -> str:
         return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
-def _json_safe_cell(val: Any) -> Any:
+def _json_safe_cell(val: Any, max_cell_chars: int = 200) -> tuple[Any, bool]:
     if isinstance(val, (bytes, bytearray, memoryview)):
         raw = bytes(val)
-        return f"<BLOB:{len(raw)}B:{raw[:16].hex()}>"
+        return f"<BLOB:{len(raw)}B:{raw[:16].hex()}>", len(raw) > 16
     if isinstance(val, str):
-        return _sanitize_str(val)
-    return val
+        s = _sanitize_str(val)
+        if len(s) > max_cell_chars:
+            return f"{s[:max_cell_chars]}... [truncated {len(s) - max_cell_chars} chars]", True
+        return s, False
+    return val, False
 
 
-def _json_safe_rows(rows: list[tuple[Any, ...]]) -> list[list[Any]]:
-    return [[_json_safe_cell(c) for c in r] for r in rows]
+def _json_safe_rows(rows: list[tuple[Any, ...]], max_cell_chars: int = 200) -> tuple[list[list[Any]], bool]:
+    any_trunc = False
+    out: list[list[Any]] = []
+    for r in rows:
+        row_out = []
+        for c in r:
+            v, tr = _json_safe_cell(c, max_cell_chars=max_cell_chars)
+            if tr:
+                any_trunc = True
+            row_out.append(v)
+        out.append(row_out)
+    return out, any_trunc
 
 
 def _normalize_cell(val: Any) -> Any:
@@ -299,6 +312,8 @@ class SQLiteInterCodeEnv:
         gold_cluster_id: str = "",
         query_timeout_sec: float = 2.0,
         row_cap: int = 5000,
+        max_cell_chars: int = 200,
+        max_obs_chars: int = 2400,
     ) -> None:
         self.task_id = task_id
         self.instruction = instruction
@@ -312,6 +327,8 @@ class SQLiteInterCodeEnv:
         self.gold_cluster_id = gold_cluster_id or task_id
         self._query_timeout_sec = query_timeout_sec
         self._row_cap = row_cap
+        self._max_cell_chars = max_cell_chars
+        self._max_obs_chars = max_obs_chars
         self._conn: sqlite3.Connection | None = None
         self._turns = 0
         self._last_ok_rows: list[tuple[Any, ...]] | None = None
@@ -375,6 +392,41 @@ class SQLiteInterCodeEnv:
             )
         return cols, rows
 
+    def _format_obs(self, status: str, cols: list[str], rows: list[tuple[Any, ...]], is_empty: bool) -> str:
+        """Serialize SQLite rows with per-cell and whole-observation length caps (always valid JSON)."""
+        safe_rows, cell_trunc = _json_safe_rows(rows[:20], max_cell_chars=self._max_cell_chars)
+        truncated = (len(rows) > 20) or cell_trunc
+        payload: dict[str, Any] = {
+            "status": status,
+            "columns": cols[:32],
+            "rows": safe_rows,
+            "row_count": len(rows),
+            "empty_result": is_empty,
+            "truncated": truncated or (len(cols) > 32),
+        }
+        obs = json.dumps(payload, ensure_ascii=False)
+        if len(obs) <= self._max_obs_chars:
+            return obs
+        # Trim rows from the tail until within max_obs_chars.
+        payload["truncated"] = True
+        while payload["rows"] and len(obs) > self._max_obs_chars:
+            payload["rows"] = payload["rows"][:-1]
+            obs = json.dumps(payload, ensure_ascii=False)
+        if len(obs) <= self._max_obs_chars:
+            return obs
+        # Extreme wide-column fallback: cap preview cleanly within max_obs_chars.
+        preview_budget = max(120, self._max_obs_chars - 220)
+        compact = {
+            "status": status,
+            "columns": cols[:10],
+            "row_count": len(rows),
+            "empty_result": is_empty,
+            "truncated": True,
+            "note": f"Output exceeded {self._max_obs_chars} chars and was truncated.",
+            "preview": obs[:preview_budget] + "... [truncated]",
+        }
+        return json.dumps(compact, ensure_ascii=False)
+
     def step(self, action: str) -> StepFeedback:
         assert self._conn is not None, "Call reset() before step()."
         self._turns += 1
@@ -401,17 +453,7 @@ class SQLiteInterCodeEnv:
                 cols, rows = self._exec_bounded(sql)
                 solved = _rows_match(rows, self._expected_rows, self._ordered)
                 return StepFeedback(
-                    observation=json.dumps(
-                        {
-                            "status": "submitted",
-                            "columns": cols,
-                            "rows": _json_safe_rows(rows[:20]),
-                            "row_count": len(rows),
-                            "empty_result": len(rows) == 0,
-                            "truncated": len(rows) > 20,
-                        },
-                        ensure_ascii=False,
-                    ),
+                    observation=self._format_obs("submitted", cols, rows, len(rows) == 0),
                     exit_code=0,
                     done=True,
                     solved=solved,
@@ -448,17 +490,7 @@ class SQLiteInterCodeEnv:
             outcome: TurnOutcomeKind = "refuting" if is_empty else "confirming"
             if not self._require_explicit_submit and _rows_match(rows, self._expected_rows, self._ordered):
                 return StepFeedback(
-                    observation=json.dumps(
-                        {
-                            "status": "ok",
-                            "columns": cols,
-                            "rows": _json_safe_rows(rows[:20]),
-                            "row_count": len(rows),
-                            "empty_result": is_empty,
-                            "truncated": len(rows) > 20,
-                        },
-                        ensure_ascii=False,
-                    ),
+                    observation=self._format_obs("ok", cols, rows, is_empty),
                     exit_code=0,
                     done=True,
                     solved=True,
@@ -466,17 +498,7 @@ class SQLiteInterCodeEnv:
                 )
             # Never leak `"match"` in observation! Only score privately if episode ends at max_turns.
             solved = bool(done and self._last_ok_rows is not None and _rows_match(self._last_ok_rows, self._expected_rows, self._ordered))
-            obs = json.dumps(
-                {
-                    "status": "ok",
-                    "columns": cols,
-                    "rows": _json_safe_rows(rows[:20]),
-                    "row_count": len(rows),
-                    "empty_result": is_empty,
-                    "truncated": len(rows) > 20,
-                },
-                ensure_ascii=False,
-            )
+            obs = self._format_obs("ok", cols, rows, is_empty)
             return StepFeedback(
                 observation=obs,
                 exit_code=0,
@@ -676,6 +698,7 @@ class RealEpisodeResult:
     hardness: str = ""
     gold_cluster_id: str = ""
     n_empty_notes: int = 0
+    context_overflow: bool = False
     history: list[HistoryEntry] = field(default_factory=list)
 
 
@@ -835,6 +858,8 @@ def summarize_e5_results(results: list[RealEpisodeResult]) -> dict[str, Any]:
                 "mean_extra_llm_calls": float(np.mean([r.extra_llm_calls for r in rs])),
                 "n_empty_notes": total_empty_notes,
                 "empty_note_rate": round(total_empty_notes / total_note_calls, 4) if total_note_calls > 0 else 0.0,
+                "n_context_overflow": sum(1 for r in rs if r.context_overflow),
+                "context_overflow_rate": round(float(np.mean([r.context_overflow for r in rs])), 4),
             }
         )
 

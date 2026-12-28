@@ -197,6 +197,16 @@ def test_e5_real_public_intercode_sql_empty_gold_exclusion_and_cartesian_timeout
     assert fb_cart.exit_code == 1 and fb_cart.outcome_kind == "refuting"
     assert any(k in json.loads(fb_cart.observation)["error"] for k in ("QueryTimeoutError", "RowLimitExceeded"))
 
+    # Verify huge single cell (`SELECT group_concat(Name) FROM city` = ~15k tokens on world_1) is truncated
+    # with explicit truncated=True and total observation <= max_obs_chars (2400).
+    world_env.reset()
+    fb_gc = world_env.step("SELECT group_concat(Name) FROM city;")
+    assert fb_gc.exit_code == 0 and fb_gc.outcome_kind == "confirming"
+    assert len(fb_gc.observation) <= 2400
+    obs_gc = json.loads(fb_gc.observation)
+    assert obs_gc["truncated"] is True
+    assert "[truncated " in obs_gc["rows"][0][0]
+
     # Verify gold SQL submission passes and zero observations contain `"match"` across 1 task per DB (all 20 DBs).
     tasks_by_id = {t.task_id: t for t in load_intercode_sql_tasks(exclude_empty_gold=True)}
     seen_dbs: set[str] = set()
@@ -433,8 +443,75 @@ esac
     assert (st_ok / "new_n").read_text().strip() == "2"
     exec_txt = (st_ok / "exec.log").read_text(encoding="utf-8")
     log_ok = (tmp_path / "e5_ok.log").read_text(encoding="utf-8")
-    assert "--per-db 1 --policies keep_all strip_all" in exec_txt
+    assert "--per-db 4 --policies keep_all strip_all" in exec_txt
     assert "--min-refuting-turns 1" in exec_txt
     assert "--note-max-tokens 4096" in exec_txt
     assert "UPLOADING resume file cache.jsonl" in log_ok
     assert "E5_COMPLETE" in log_ok
+
+
+def test_e5_prompt_length_guard_isolates_overflow_episode_without_crashing_batch(tmp_path: Path) -> None:
+    """Verify per-episode prompt-length guard ends only the oversized episode (`context_overflow=True`) while sibling solves."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("run_e5_benchmarks", ROOT / "scripts" / "stage2" / "run_e5_benchmarks.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    from itlock.stage2.formats_s2 import get_stage2_format
+    from itlock.stage2.vllm_runner import Stage2Cache
+
+    # One normal short instruction, one intentionally oversized instruction exceeding max_model_len - 128.
+    env_short = SQLiteInterCodeEnv(
+        task_id="short_ok",
+        instruction="Return 42.",
+        setup_sql="CREATE TABLE t (x INT); INSERT INTO t VALUES (42);",
+        expected_rows=[(42,)],
+        require_explicit_submit=True,
+    )
+    env_huge = SQLiteInterCodeEnv(
+        task_id="huge_overflow",
+        instruction="Return 42. " + ("very_long_context_word " * 1200),
+        setup_sql="CREATE TABLE t (x INT); INSERT INTO t VALUES (42);",
+        expected_rows=[(42,)],
+        require_explicit_submit=True,
+    )
+
+    seen_prompts: list[str] = []
+
+    def _gen(prompts: list[str], max_tokens: int, temp: float, top_p: float, seed: int) -> list[tuple[str, str, int]]:
+        seen_prompts.extend(prompts)
+        # Assert NO oversized prompt ever reaches the model/vLLM!
+        assert all(mod._count_prompt_tokens(None, p) <= 900 - 128 for p in prompts)
+        return [
+            ('<think>\nSolve.\n</think>\n<TOOLCALL>[{"name": "submit_sql", "arguments": {"sql": "SELECT x FROM t;"}}]</TOOLCALL>', "stop", 20)
+            for _ in prompts
+        ]
+
+    cache = Stage2Cache(tmp_path / "ov_cache.jsonl", _gen)
+    res = mod.run_batched_e5_policy(
+        envs=[env_short, env_huge],
+        model_key="nemotron-nano-9b-v2",
+        policy="keep_all",
+        fmt=get_stage2_format("nemotron"),
+        tok=None,
+        cache=cache,
+        max_turns=3,
+        max_model_len=900,
+        min_gen_room=128,
+    )
+    by_id = {r.task_id: r for r in res}
+    assert by_id["short_ok"].solved is True and by_id["short_ok"].context_overflow is False
+    assert by_id["huge_overflow"].solved is False and by_id["huge_overflow"].context_overflow is True and by_id["huge_overflow"].natural_ending is False
+    assert len(seen_prompts) == 1
+
+    summ = summarize_e5_results(res)
+    cell = summ["cells"][0]
+    assert cell["n_context_overflow"] == 1
+    assert cell["context_overflow_rate"] == 0.5
+
+    # Also verify isolated note prompt caps huge action + observation safely.
+    note_p = mod._render_isolated_note_prompt(get_stage2_format("nemotron"), None, "SELECT " + "a" * 5000, "x" * 5000, None)
+    assert "[truncated " in note_p
+    assert len(note_p) < 6000

@@ -129,9 +129,32 @@ def _extract_sql_action(fmt: Any, raw: str) -> tuple[str, str]:
     return (parsed.think, ans)
 
 
-def _render_isolated_note_prompt(fmt: Any, tok: Any, action: str, observation: str, effort: str | None) -> str:
-    """Build an isolated note-writer prompt that sees ONLY `(action, observation)` — zero prior `<think>`!"""
-    user_msg = f"SQL executed:\n{action}\n\nSQLite output:\n{observation}\n\nWrite a concise factual note:"
+def _cap_text(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    return f"{text[:max_chars]}... [truncated {len(text) - max_chars} chars]"
+
+
+def _count_prompt_tokens(tok: Any, prompt: str) -> int:
+    if tok is not None:
+        return len(tok.encode(prompt, add_special_tokens=False))
+    # Conservative offline approximation for CPU mock testing.
+    return max(len(prompt.split()), (len(prompt) + 2) // 3)
+
+
+def _render_isolated_note_prompt(
+    fmt: Any,
+    tok: Any,
+    action: str,
+    observation: str,
+    effort: str | None,
+    max_action_chars: int = 2000,
+    max_obs_chars: int = 2400,
+) -> str:
+    """Build an isolated note-writer prompt that sees ONLY capped `(action, observation)` — zero prior `<think>`!"""
+    act_capped = _cap_text(action, max_action_chars)
+    obs_capped = _cap_text(observation, max_obs_chars)
+    user_msg = f"SQL executed:\n{act_capped}\n\nSQLite output:\n{obs_capped}\n\nWrite a concise factual note:"
     return fmt.render(tok, E5_NOTE_SYSTEM, user_msg, [], [], effort)
 
 
@@ -144,14 +167,22 @@ def run_batched_e5_policy(
     cache: Stage2Cache,
     max_turns: int = 8,
     max_tokens: int = 2048,
-    note_max_tokens: int = 256,
+    note_max_tokens: int = 4096,
+    max_model_len: int = 16384,
+    min_gen_room: int = 128,
     effort: str | None = None,
     seed: int = 0,
 ) -> list[RealEpisodeResult]:
-    """Run all E5 SQL tasks in lockstep per turn using batched `Stage2Cache` and model-written isolated notes."""
+    """Run all E5 SQL tasks in lockstep per turn using batched `Stage2Cache` and model-written isolated notes.
+
+    Before every model call, checks prompt token length against `max_model_len - min_gen_room`.
+    If an individual episode exceeds that limit, only that episode ends as unsolved with
+    `context_overflow=True`, leaving the rest of the batch unaffected.
+    """
     validate_model_allowed(model_key)
     sys_prompt = E5_SQL_SYSTEM_BASE + (E5_REMINDER if policy == "keep_remind" else "")
     needs_note = policy in ("isolated_notes_strip", "llm_summary", "ac3_isolated")
+    max_prompt_tokens = max(1, max_model_len - min_gen_room)
 
     states: list[dict[str, Any]] = []
     for env in envs:
@@ -165,6 +196,7 @@ def run_batched_e5_policy(
                 "solved": False,
                 "natural_ending": True,
                 "saw_refutation": False,
+                "context_overflow": False,
             }
         )
 
@@ -173,7 +205,9 @@ def run_batched_e5_policy(
         active = [st for st in states if not st["done"]]
         if not active:
             break
+        run_active: list[dict[str, Any]] = []
         prompts: list[str] = []
+        overflowed_this_turn = 0
         for st in active:
             view = apply_reasoning_policy(st["history"], policy=policy, seed=seed)
             steps = [
@@ -186,7 +220,24 @@ def run_batched_e5_policy(
                 )
                 for v in view
             ]
-            prompts.append(fmt.render(tok, sys_prompt, st["instruction"], E5_SQL_TOOLS, steps, effort))
+            p = fmt.render(tok, sys_prompt, st["instruction"], E5_SQL_TOOLS, steps, effort)
+            if _count_prompt_tokens(tok, p) > max_prompt_tokens:
+                st["context_overflow"] = True
+                st["natural_ending"] = False
+                st["solved"] = False
+                st["done"] = True
+                overflowed_this_turn += 1
+                continue
+            run_active.append(st)
+            prompts.append(p)
+
+        if not run_active:
+            print(
+                f"[E5] [{time.time() - t0:6.0f}s] policy={policy} turn {turn_idx}: "
+                f"0 gens (overflowed={overflowed_this_turn}, active_left=0)",
+                flush=True,
+            )
+            break
 
         t_turn = time.time()
         outs = cache(prompts, max_tokens, 0.0, 1.0, 0)
@@ -194,7 +245,7 @@ def run_batched_e5_policy(
         tok_turn = sum(n_tok for _, _, n_tok in outs)
 
         pending_notes: list[tuple[dict[str, Any], HistoryEntry, str]] = []
-        for st, (raw, finish, n_tok) in zip(active, outs):
+        for st, (raw, finish, n_tok) in zip(run_active, outs):
             if finish != "stop":
                 st["natural_ending"] = False
                 st["done"] = True
@@ -219,7 +270,13 @@ def run_batched_e5_policy(
                 st["solved"] = fb.solved
             elif needs_note:
                 nprompt = _render_isolated_note_prompt(fmt, tok, action, fb.observation, effort)
-                pending_notes.append((st, entry, nprompt))
+                if _count_prompt_tokens(tok, nprompt) > max_prompt_tokens:
+                    entry.note = ""
+                    entry.summary = ""
+                    entry.note_empty = True
+                    entry.extra_llm_calls = 0
+                else:
+                    pending_notes.append((st, entry, nprompt))
 
         # Batched isolated model-written notes (NO 120-char truncation fallback!).
         if pending_notes:
@@ -236,8 +293,8 @@ def run_batched_e5_policy(
         n_rem = sum(1 for st in states if not st["done"])
         print(
             f"[E5] [{time.time() - t0:6.0f}s] policy={policy} turn {turn_idx}: "
-            f"{len(active)} gens in {dt_turn:.1f}s ({len(active) / dt_turn:.2f} calls/s, {tok_turn / dt_turn:.1f} tok/s, "
-            f"notes={len(pending_notes)}, active_left={n_rem}, solved={n_solved}/{len(states)})",
+            f"{len(run_active)} gens in {dt_turn:.1f}s ({len(run_active) / dt_turn:.2f} calls/s, {tok_turn / dt_turn:.1f} tok/s, "
+            f"notes={len(pending_notes)}, overflow={overflowed_this_turn}, active_left={n_rem}, solved={n_solved}/{len(states)})",
             flush=True,
         )
 
@@ -266,6 +323,7 @@ def run_batched_e5_policy(
                 hardness=str(getattr(env, "hardness", "")),
                 gold_cluster_id=str(getattr(env, "gold_cluster_id", env.task_id)),
                 n_empty_notes=sum(1 for h in hist if h.note_empty),
+                context_overflow=bool(st["context_overflow"]),
                 history=hist,
             )
         )
@@ -381,6 +439,7 @@ def main() -> None:
             max_turns=a.max_turns,
             max_tokens=a.max_tokens,
             note_max_tokens=a.note_max_tokens,
+            max_model_len=a.max_model_len,
             effort=a.effort,
         )
         results.extend(pol_res)
@@ -428,7 +487,8 @@ def main() -> None:
             f"[E5] SUMMARY policy={c['policy']} n={c['n']} solve={c['solve_rate']*100:.1f}% "
             f"sub={c['submitted_rate']*100:.1f}% nat={c['natural_ending_rate']*100:.1f}% "
             f"ref_eps={c['n_with_refutation']} ref_turns={c['total_refuting_turns']} "
-            f"empty_notes={c['n_empty_notes']} ({c['empty_note_rate']*100:.1f}%)",
+            f"empty_notes={c['n_empty_notes']} ({c['empty_note_rate']*100:.1f}%) "
+            f"overflow={c['n_context_overflow']} ({c['context_overflow_rate']*100:.1f}%)",
             flush=True,
         )
     if a.min_submitted_pp > 0.0:
